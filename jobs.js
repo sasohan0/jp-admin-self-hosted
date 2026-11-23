@@ -13,7 +13,7 @@
 const { runQuotaTask } = require('./quota-queue');
 const { MessageFlags } = require('discord.js');
 const { cohorts } = require('./config');
-const { getRoster, isExcluded, mention, requireCompleteIdentityCoverage, rosterForBackfill, setRosterSnapshot, syncMembers } = require('./roster');
+const { getRoster, identityCoverage, isExcluded, mention, rosterForBackfill, setRosterSnapshot, syncMembers } = require('./roster');
 const { isWarmup } = require('./state');
 const { isScheduledToday } = require('./scheduler');
 const { isOn } = require('./automations');
@@ -145,10 +145,17 @@ async function runJobsCheck(client, cohort, manual = false, targetDate = '') {
     // now, not a stale Bot_Map snapshot. Unmatched members stay visible in
     // Roster Review, but cannot be omitted from a public report or admitted
     // under fabricated contact details.
-    requireCompleteIdentityCoverage(
-      await syncMembers(client, cohort, { force: true }),
-      'Nightly job check',
-    );
+    const coverage = identityCoverage(await syncMembers(client, cohort, { force: true }));
+    if (!coverage.ready) {
+      const admin = await client.channels.fetch(cohort.channels.supervisor).catch(() => null);
+      const names = coverage.unmatched.slice(0, 20)
+        .map(item => String(item.displayName || item.username || item.discordId || 'unknown member'));
+      await admin?.send({
+        content: `⚠️ **Job data unavailable for ${coverage.pendingCount} current member(s).** ` +
+          `The verified roster will still be reported; unresolved members are skipped, never guessed: ${names.join(', ')}`,
+        allowedMentions: { parse: [] },
+      }).catch(() => {});
+    }
     // Reconcile recent durable Discord history before reading Job_Sheets. This
     // automatically recovers a tracker link whose real-time save met a
     // temporary Google Web App outage, without asking the student to repost.
@@ -295,6 +302,7 @@ async function runJobsCheck(client, cohort, manual = false, targetDate = '') {
       `📋 **Daily job application check** — target: **${cfg.dailyTarget}/day** (${hitTarget} students hit it today)`,
       '**Every active student is listed below.** “Today” uses the application-date column; “new rows” independently compares the tracker with its previous successful check.',
     ];
+    if (!coverage.ready) lines.push(`⚠️ Data not found for **${coverage.pendingCount}** current Discord member(s); they were skipped and not classified.`);
     for (const result of dailyResults) {
       lines.push(formatDailyTrackerLine(result, cfg.dailyTarget, cfg.historyDays));
     }
@@ -340,7 +348,7 @@ async function runJobsCheck(client, cohort, manual = false, targetDate = '') {
     const admin = await client.channels.fetch(cohort.channels.supervisor).catch(() => null);
     if (admin?.isTextBased()) {
       await admin.send({
-        content: `❌ **Nightly job check stopped for ${cohort.name}:** ${String(err.message).slice(0, 300)}\nThe run was not declared complete; rerun \`!profilecheck\`, then \`!jobscheck${targetDate ? ` ${targetDate}` : ''}\` after correcting the problem.`,
+        content: `❌ **Nightly job check failed for ${cohort.name}:** ${String(err.message).slice(0, 300)}\nThe run was not declared complete; rerun \`!jobscheck${targetDate ? ` ${targetDate}` : ''}\` after the service recovers.`,
         allowedMentions: { parse: [] },
       }).catch(() => {});
     }

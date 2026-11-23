@@ -8,6 +8,7 @@
 const { cohorts } = require('./config');
 const { getRoster, clearCache } = require('./roster');
 const { assignHiredRole } = require('./hired-role');
+const { appsScriptPost } = require('./apps-script-api');
 
 module.exports = function registerHired(client) {
   client.once('clientReady', () => {
@@ -88,18 +89,9 @@ module.exports = function registerHired(client) {
       }
 
       // Tell the Sheet
-      const res = await fetch(cohort.appsScriptUrl, {
-        method: 'POST',
-        redirect: 'follow',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          key: cohort.apiKey,
-          action: 'markHired',
-          emails: students.map(s => s.email),
-        }),
-      });
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
+      await appsScriptPost(cohort, {
+        action: 'markHired', emails: students.map(s => s.email),
+      }, { idempotent: true, label: 'Hired status write' });
 
       clearCache(cohort); // so every module sees the new status immediately
 

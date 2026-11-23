@@ -21,7 +21,7 @@ const { getSetupDate } = require('./state');
 const { getIntakeSettings, portalBaseUrl, portalConfigProblems, validateIntakeBackend } = require('./intake-settings');
 const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 
-const EXPECTED_VERSION = 'v60';
+const EXPECTED_VERSION = 'v65';
 function expectedVersion(cohort) {
   // EJP-13 is intentionally closing and must not be redeployed for this role
   // rollout. Its v55 backend remains a supported frozen exception.
@@ -86,7 +86,7 @@ const CHECKS = {
   async perms(cohort, client, guild) {
     const me = guild.members.me;
     const bad = [];
-    for (const permission of ['ManageRoles', 'ManageChannels', 'ManageMessages']) {
+    for (const permission of ['ManageRoles', 'ManageChannels', 'ManageMessages', 'KickMembers']) {
       if (!me.permissions.has(permission)) bad.push(`server: missing ${permission}`);
     }
     for (const [label, id] of Object.entries(cohort.channels)) {
@@ -153,7 +153,7 @@ const CHECKS = {
       ['discussiontech', 'Discussion questions/day'],
       ['jobschecktime', 'Jobs report time'],
       ['outreachtime', 'Outreach report time'],
-      ['rtbrdays', 'RTBR counting days'],
+      ['rtbrtop', 'RTBR published students'],
       ['slots', 'Workshop slots'],
       ['channel_jobs', 'Jobs channel override'],
       ['channel_attendance', 'Attendance channel override'],

@@ -204,20 +204,32 @@ Daily essentials:
 | Weekly report | `!weeklyreport` | Posts the performance leaderboard |
 | Settings | `!control` | Private overview |
 
-Role profiles are independent: `Division · ...`, Dhaka-only `Dhaka Area · ...`,
-availability, work mode, English level, and one role per honestly selected skill.
-The web intake shows the required Dhaka-area question only after Dhaka is
+Role profiles are independent: `Division · ...`, derived Dhaka-only
+`Dhaka Zone · ...` plus `Dhaka Area · ...`, availability, work mode, English
+level, and one role per honestly selected skill and real-world project domain.
+The web intake uses one shared catalog of 95 major Dhaka areas grouped into six
+zones and 25 project types. It shows the required Dhaka-area question only after Dhaka is
 selected. Existing members can use the private Discord questionnaire when data
 is missing; `!rolerepair #discussion` processes saved answers sequentially and
 rementions only the remaining incomplete students once after two hours. It does
 not delete legacy roles, channels, messages, or Sheet data.
 
-Weekly RTBR qualification is also a role. Use `!rtbr top 10`, `!rtbr days 7`,
-and `!rtbr time 20:00` in private `#bot-admin`; the weekly run adds the role to
+Weekly RTBR qualification is also a role. Use `!rtbr top 10`, `!rtbr time 17:30`,
+and `!schedule rtbr wed` in private `#bot-admin`; the weekly run adds the role to
 the current qualifiers and removes it from members outside the configured top
 quantity.
 
-All 142 commands are categorized in [`MENTOR_COMMAND_REFERENCE.md`](MENTOR_COMMAND_REFERENCE.md). The running bot's private `!help` command is the authoritative command center.
+All 180 commands are categorized in [`MENTOR_COMMAND_REFERENCE.md`](MENTOR_COMMAND_REFERENCE.md). The running bot's private `!help` command is the authoritative command center.
+
+For managed multi-cohort installations, `!cohorts control <replacement-key>`
+opens a confirmed transfer of protection to another active cohort. After the
+restart, `!cohorts retire <ended-key>` opens its retirement confirmation. The
+panel provides the same Transfer control and Retire cohort buttons. Keep the
+original bootstrap Apps Script, wake monitor and Render variables: they remain
+shared infrastructure even when that Discord cohort is retired. Control transfer
+alone needs only the bot code. When upgrading an older installation to this
+release, also update its Apps Script from `Code-v19-FINAL.gs` (v65), preserving
+its own `CONFIG`, and publish a new version of the existing Web App deployment.
 
 ## Updating your copy later
 
@@ -249,7 +261,9 @@ This public repository is a release source; your private repository owns your de
 ## Privacy and support
 
 - Never open a GitHub issue containing tokens, keys, student names, email addresses, phone numbers, resumes, Sheet exports, or private Discord screenshots.
-- Gender and study-stage onboarding answers remain private and never belong in public reports.
+- Email, phone, and gender remain private. Education background and detailed
+  study status are visible managed roles, disclosed clearly in intake and the
+  private fallback form.
 - Diagnostics use deliberate mention suppression; commands documented as student-facing should be used intentionally.
 - If a secret is exposed, rotate it first. Deleting a GitHub message or issue is not enough.
 

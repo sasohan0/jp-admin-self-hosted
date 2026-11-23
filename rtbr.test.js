@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildRtbrPayload, rankRtbrStudents } = require('./rtbr');
+const { buildRtbrPayload, rankRtbrStudents, weeklyMessageStateKey } = require('./rtbr');
 
 test('RTBR payload ranks by total and limits the published list', () => {
   const payload = buildRtbrPayload([
@@ -28,4 +28,10 @@ test('RTBR role selection is deterministic, score-positive, and quantity bounded
 test('RTBR payload is empty when backend has no scored students', () => {
   assert.equal(buildRtbrPayload([], { days: 7 }), null);
   assert.equal(buildRtbrPayload([{ name: 'Invalid' }], { days: 7 }), null);
+});
+
+test('RTBR publication checkpoint is isolated by guild and week', () => {
+  const cohort = { guildId: '123456789012345678' };
+  assert.notEqual(weeklyMessageStateKey(cohort, '2026-09-20'), weeklyMessageStateKey(cohort, '2026-09-27'));
+  assert.match(weeklyMessageStateKey(cohort, '2026-09-27'), /123456789012345678_2026-09-27$/);
 });

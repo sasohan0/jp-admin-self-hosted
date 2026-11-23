@@ -8,11 +8,10 @@ const { cohorts } = require('./config');
 const { askJson } = require('./groq');
 const { waLink } = require('./contact');
 const { getNumber } = require('./settings');
+const { appsScriptGet } = require('./apps-script-api');
 
 async function api(cohort, params) {
-  const qs = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  const res = await fetch(`${cohort.appsScriptUrl}?key=${encodeURIComponent(cohort.apiKey)}&${qs}`, { redirect: 'follow' });
-  return res.json();
+  return appsScriptGet(cohort, params, { label: 'Candidate match data' });
 }
 module.exports = function registerMatch(client) {
   client.on('messageCreate', async (msg) => {

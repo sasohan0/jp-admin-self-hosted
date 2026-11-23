@@ -163,6 +163,7 @@ module.exports = {
   isVerifiedDawnEmail,
   isInDawnWindow,
   localDateKey,
+  localMinuteUtcMs,
   localMinutes,
   membershipTransition,
   normalizeClock,

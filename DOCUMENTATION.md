@@ -1,6 +1,24 @@
 # JP ADMIN — EJP Mentorship Bot Documentation
 
-**Version:** v3.34 (bot) / v60 expected by `!doctor` (Apps Script; frozen EJP-13 remains v55) · **Updated:** September 2026
+**Version:** v3.39 (bot) / v65 expected by `!doctor` (Apps Script; frozen EJP-13 remains v55) · **Updated:** October 2026
+
+Intake profile and Active/Inactive roles synchronize immediately; a durable
+pending flag retries failures at readiness and every five minutes. New identity
+rows start white, while deliberate existing restrictions remain authoritative.
+
+To retire a protected ended cohort, run `!cohorts control <replacement-key>` in
+private bot-admin, confirm, wait for restart, then `!cohorts retire <ended-key>`
+and confirm. The panel provides Transfer control and Retire cohort buttons.
+The unprotect alias requires both old and replacement keys. Keep the original
+bootstrap Apps Script/monitor and Render variables; they still host the shared
+registry and wake schedule. Retirement preserves all server and Sheet data.
+`!restorerolesfromintake ID|all` also repairs verified status and applies
+available answers when other role answers are missing.
+
+`weekly_Top_10` is the single visible weekly referral/interview report, newest
+week first. Reruns replace that week's rows; older weeks and position changes
+remain in the same tab. Existing history and private assessment/task ledgers
+are preserved hidden.
 **Stack:** Node.js (discord.js) on Render Free · Google Sheets + Apps Script (database, API, and scheduled wake-up) · Groq AI (llama-3.3-70b)
 
 ---
@@ -20,7 +38,7 @@
 | Live workshop sessions: daily announcement + ✅ attendance polls + no-show report                             | #communication-workshop + #discussion | 10:05 AM / per slot / 8:40 PM |
 | Job tracking: exhaustive public-sheet audit; every active student is mentioned with dated-today, total-row, and new-row counts | #job-tracking-sheet | configurable |
 | Resume tracking (latest resume per student, auto)                                                             | #updated-resume                       | instant                       |
-| Priority for Referral / Right-To-Be-Referred combined score board                                             | #right-to-be-referred                 | Thursday 8 PM                 |
+| Interview-led weekly Top 10 / Right-To-Be-Referred board                                                     | #right-to-be-referred                 | Wednesday 5:30 PM             |
 | Full weekly performance leaderboard (applications + attendance first; interview/outreach/practice context plus RTBR rank and referral priority) | #discussion | Thursday 6 PM |
 | Private one/all student performance, phone/WhatsApp without preview cards, and interview history              | #bot-admin                            | on command                    |
 | Region directory with WhatsApp + resume links                                                                 | #bot-admin                            | on command                    |
@@ -32,9 +50,9 @@
 
 ---
 
-## 2. Right-To-Be-Referred Score (rolling 7 days)
+## 2. Right-To-Be-Referred Score (Sunday–Wednesday)
 
-Top scorers get **first access to mentor-special job referrals** and the visible `Right to Be Referred` role. The weekly run removes the role from members who are no longer in the configured top quantity. Use `!rtbr top 10`, `!rtbr days 7`, `!rtbr time 20:00`, and `!schedule rtbr thu` to configure it.
+Top scorers get **first access to mentor-special job referrals** and the visible `Right to Be Referred` role. The Wednesday run removes the role from members who are no longer in the configured top quantity. Use `!rtbr top 10`, `!rtbr time 17:30`, and `!schedule rtbr wed` to configure it. A scored mock interview is required; missing assessments are skipped and reported privately without blocking valid students.
 
 | Component           | Points                                                              |
 | ------------------- | ------------------------------------------------------------------- |
@@ -95,9 +113,11 @@ five minutes. It suggests the final command for review but never runs it.
 **Onboarding:** `!onboardingpanel` · `!onboardingstatus` · `!onboardingreminder [#channel]` · `!rolerepair [#channel]` (`!onboardingrepair` alias) · `!completioncheck` · `!completionreminder` · `!setrulesmessage <link>` · `!resetonboarding @member` · `!groupactivities setup|sync|status`
 
 The intake and Discord fallback create independent roles rather than fruit
-teams: one `Division · ...`; one `Dhaka Area · ...` only for Dhaka; one each for
-availability, work mode, and English level; and every honestly selected
-`Skill · ...`. Outside-Dhaka members are not asked for an area. Re-submitting
+teams: one `Division · ...`; a derived `Dhaka Zone · ...` and one
+`Dhaka Area · ...` only for Dhaka; one each for availability, work mode, and
+English level; and every honestly selected `Skill · ...` and `Project · ...`.
+The shared catalog covers 95 major Dhaka/Greater-Dhaka areas in six bounded
+zones and 25 real-world project domains. Outside-Dhaka members are not asked for an area. Re-submitting
 the OAuth intake updates mutable profile answers and roles without creating a
 duplicate student. Run `!rolerepair #discussion` after migration or manual role
 edits. It processes members sequentially, mentions only students still missing
@@ -123,20 +143,24 @@ with a supervisor-test status. The English-only intake retains all non-Discord
 STRIDE data-collection fields. OAuth supplies the immutable username, and the
 portal keeps its own rules commitment instead of duplicating the old manual
 Discord questions.
-**Forms/Attendance:** `!setupcohortsheet [Sheet URL]` · `!setupcohortsheet cleanup confirm` · `!setupcohortsheet fresh confirm [Sheet URL]` · `!formtemplate` (show/add/edit/remove/move/help/title/description/collectemail/validate/restorecore/save/load/list/delete/reset) · `!createforms attendance [name]` (portal cohorts) · `!createforms <name>` (legacy two-Form mode) · `!designforms <description>` · `!forms` · `!forms use <number|id>` · `!forms link <edit URL|id>` · `!openform` · `!closeform` (closes + posts) · `!closeform silent` (closes only) · `!formstatus` · `!attendance` · private `!checkattendance [YYYY-MM-DD]` / `!repairattendance` · private `!checkpipelines [YYYY-MM-DD] [all]` / `!repairpipelines` · private `!absent [current|previous|YYYY-MM-DD|july week 1]` · `!setupsheets existing` / `!setupsheets empty confirm` · `!arrangesheets`
-Attendance uses the freshly synchronized guild roster at both Apps Script and Discord publication boundaries. Students already inactive before the report are absent from its total and mentions; a student deactivated by the warning run after today's report appears today once and is excluded afterward. The immutable Google Form Timestamp controls the attendance day even when the editable date answer is wrong. An unmatched or ambiguous email is privately rejected, counts as no attendance, and leaves that student absent without blocking the valid cohort report; a missing/corrupt immutable Timestamp still stops safely.
-**Outreach/Jobs/Interviews:** `!backfilloutreach [N days]`, `!backfillinterviews [N days]`, and `!backfilljobsheets [N days]` default to the latest **3 cohort calendar days** and accept **1-30 days** (for example, `!backfilloutreach 7 days`). They stop reading when Discord history reaches an older date and never clear or overwrite older durable events. Outreach/interview IDs remain idempotent; jobs saves only the newest tracker link in the selected window and does not change older daily counts. `!outreachcheck` · `!jobscheck [YYYY-MM-DD]` (student-facing and pings; optional date recovers a missed run) · `!checkjobsheets [YYYY-MM-DD]` (private, no pings/writes). Every job check automatically reconciles the same recent three-day window first. Interview and outreach history silently reconcile the same window every calendar day at 22:50, including holidays/weekends.
+**Forms/Attendance:** `!setupcohortsheet [Sheet URL]` · `!setupcohortsheet cleanup confirm` · `!setupcohortsheet fresh confirm [Sheet URL]` · `!formtemplate` (show/add/edit/remove/move/help/title/description/collectemail/validate/restorecore/save/load/list/delete/reset) · `!createforms attendance [name]` / `attendance-only [name]` (portal cohorts; daily attendance only) · `!createforms <name>` (legacy two-Form mode) · `!designforms <description>` · `!forms` · `!forms use <number|id>` · `!forms link <edit URL|id>` · `!openform` · `!closeform` (closes + posts) · `!closeform silent` (closes only) · `!formstatus` · `!attendance` · private `!checkattendance [YYYY-MM-DD]` / `!repairattendance` · private `!checkpipelines [YYYY-MM-DD] [all]` / `!repairpipelines` · private `!absent [current|previous|YYYY-MM-DD|july week 1]` · `!setupsheets existing` / `!setupsheets empty confirm` · `!arrangesheets`. The authoritative close happens before Google's optional closed-screen text; text-only failures repair in the background without reopening the Form or delaying attendance.
+Attendance uses the freshly synchronized guild roster at both Apps Script and Discord publication boundaries. Students already inactive before the report are absent from its total and mentions; a student deactivated by the warning run after today's report appears today once and is excluded afterward. The immutable Google Form Timestamp controls the attendance day even when the editable date answer is wrong. Unmatched email responses count as no attendance. Missing profiles, corrupt Timestamp rows, and duplicate-account ambiguity are disclosed and safely skipped without stopping valid cohort records or sending an unsafe absent ping.
+**Outreach/Jobs/Interviews:** `!backfilloutreach [N days]`, `!backfillinterviews [N days]`, and `!backfilljobsheets [N days]` default to the latest **3 cohort calendar days** and accept **1-30 days** (for example, `!backfilloutreach 7 days`). They stop reading when Discord history reaches an older date and never clear or overwrite older durable events. Outreach/interview IDs remain idempotent; jobs saves only the newest tracker link in the selected window and does not change older daily counts. `!outreachcheck` · `!jobscheck [YYYY-MM-DD]` (student-facing and pings; optional date recovers a missed run) · `!checkjobsheets [YYYY-MM-DD]` (private, no pings/writes). Every job check automatically reconciles the same recent three-day window first. Interview and outreach history silently reconcile the same window every calendar day at 22:50, including holidays/weekends. Scheduled outreach self-recovers at 5/15/30 minutes only when nothing was posted; a partial Discord send is never automatically duplicated.
 **Activity follow-up:** `!activityprompt outreach|interview|communication|all` · `!activitycheck attendance|jobs|interviews|all`
-**Private mailer:** `!mailer status|enable|disable|quota` · `!mailer to|cc|bcc <emails|none>` · `!mailer replyto|sender|mentor|phone <value>` · `!mailer template|preview absent|warning1|warning2|inactive` · `!mailer send absent|warnings|all [YYYY-MM-DD]`. The reusable sender default is **Job Placement — Programming Hero**, and `solih@programming-hero.com` is always included in CC; `cc none` removes only additional CC addresses. Students are always BCC-only. Gmail hides BCC from received copies; inspect the Apps Script sender account's **Sent** copy or the bot-admin TSV/`Mailer_Log` audit. The confirmation reconciles the full Attendance absence total against eligible, already-inactive/excluded, invalid-email, duplicate-email, and unresolved rows, and attaches a private TSV with every recipient or skipped reason. Automatic mail waits until the attendance warning classification finishes; warning recipients do not also receive the absence email.
+**Private mailer:** `!mailer status|enable|disable|quota` · `!mailer to|cc|bcc <emails|none>` · `!mailer replyto|sender|mentor|phone <value>` · `!mailer template|preview absent|warning1|warning2|inactive` · `!mailer send absent|warnings|all [YYYY-MM-DD]`. The reusable sender default is **Job Placement — Programming Hero**, and `solih@programming-hero.com` is always included in CC; `cc none` removes only additional CC addresses. Students are always BCC-only. Gmail hides BCC from received copies; inspect the Apps Script sender account's **Sent** copy or the bot-admin TSV/`Mailer_Log` audit. The confirmation reconciles the full Attendance absence total against eligible, already-inactive/excluded, invalid-email, duplicate-email, and unresolved rows, and attaches a private TSV with every recipient or skipped reason. Automatic warning and mail stages checkpoint independently and retry with backoff; durable warning incidents and mail batch keys make recovery duplicate-safe.
 
 **Manual selected announcements:** `!followup <dawnjoin|jobsheet|profile|attendance|interview|jobs|outreach|dawn|communication|workshop> [days N] [#channel]`. The bot first builds a private no-ping preview; only the initiating supervisor can confirm. This sends once and never replaces or changes automated announcements/reports.
 
 **Leave:** students run `!leave` in `#issues` and submit dates/reason privately. Requests and decisions run one at a time per cohort; a duplicate pending submission does not create another mentor card. Mentors use `!openleaves` (or `!leaves`) for one private oldest-first manager with Previous/Refresh/Next, then approve, adjust, or reject and add the required mentor note. Status plus note is posted in `#issues` mentioning that student; private reason/contact stays in bot-admin. Approved working dates show `L`; only blank/`A` counts absent.
 
 **Warnings and appeals:** `!warnings @student` · `!warnings reset @student` · `!warnings start YYYY-MM-DD` · `!warningreport` · `!appeals [all]` · `!appeal approve|decline <request-id> | note`. The start command gives every student one inclusive baseline, rebases recorded evidence, repairs only unfair warning-driven inactivity, and posts a correction. One run can add only one warning. Warning three means three distinct two-date incidents (six counted absence dates), marks the student inactive, stops all attendance/activity/RTBR/leaderboard credit until mentor reactivation, and posts an appeal button in the eliminated-students channel. The Thursday private warning report has a 30-minute recovery window and a durable duplicate guard. Dawn removal is scope-specific, is announced with an appeal in `#emergency`, and cannot be bypassed by reusing the normal Dawn join form; mentor approval restores the Dawn role and posts a student-facing decision notice. The select menus, buttons, and modals work in Discord mobile. Discord does not support a bot-defined pre-join popup, so inactive rejoiners receive a DM or channel fallback.
+**Termination moderation:** `!terminate @student <specific cause>` builds a private 28-day evidence preview and requires the initiating mentor to confirm. It rechecks permissions and evidence, announces a contact-free record in `#terminated-students` and `#discussion`, preserves historical Sheet data by marking the student inactive, and only then kicks. If the kick fails, both notices are marked paused and the bot attempts to reactivate the student. `!terminationhistory` is the private bounded audit.
 **Questions:** `!questions` (clickable scheduler + channel picker) · `!questions channel #channel` · `!questions amounts <morning> <afternoon> <evening>` · `!dropquestion [cat] [workshop|discussion]` · `!genquestions <cat> <n>` · `!leaderboard` · `!weeklyreport` · `!rtbr` · `!replanquestions`
+**Progress:** `!dailygoals` posts today’s normal targets plus unfinished scheduled carry-over; `!dailyprogress` posts the current color-banded board and profile checklist. Automatic posts use the `progress` switch at 07:00 and 22:50 on working days. The weekly leaderboard also shows active-day counts. Active days mean days with recorded applications/outreach/communication/workshops; Discord does not expose trustworthy passive reading hours.
+**Regional hubs:** Run `/regional` for the private interactive panel, or `!regional setup` for the one-approval wizard. Setup counts members, preselects hubs with at least three members, combines smaller divisions into one role-restricted channel whose name lists the regions, and lets the supervisor approve selected hubs or all. Approval creates/repairs access, enables schedules, posts guidance and a 48-hour public-commitment leader survey, then appoints and announces eligible top candidates automatically. The panel posts/refreshes a pinned Sunday–Thursday routine, native polls, competitions/challenges, and safe merges; merging preserves source channels as locked history. Routine buttons let a member request a neutral group activity or an anonymous peer check-in without publishing identity or health details. `autopoll` and resource-based `aichallenge` remain off until enabled. Advanced enable/disable, survey, leader, target, rules/activities, guidance, and report controls remain available; manual leader decisions remain final. Remote Focus admits Remote and Limited-availability roles.
+**Inter-hub contests:** `/contest` opens the private create/review panel. A supervisor chooses quiz, critical-thinking, or mini-project format; at least two enabled hubs; a 5-minute-to-30-day cohort-local window; rules; deliverable; and visible scoring criteria. The bot creates/repairs read-only `#inter-hub-contest`, posts the contest card, takes one private locked submission per student, and closes automatically at the deadline. Quiz participants receive an individualized question and eight-minute answer window. Automatic scoring sends submission text to the configured AI provider, never guesses a link-only project, fails to pending manual review, and is overridable through `!contest score`. Closing publishes only display names, hubs, and final scores; questions, answers, ideal answers, and feedback remain private. Discord cannot detect Ctrl keys or tab switching, so the bot states that limitation and uses enforceable timing/randomization/no-edit controls instead.
 **Targets:** `!targets` · `!target applications 10` · the same command supports `outreach`, `attendance`, `interviews`, `communication`, and `workshops`
-**Automation control:** `!control` · `!automation list|start|stop <key|all>` · `!automation starter` for a quiet new cohort · `!times` · `!time jobs 22:30` · `!schedule jobs sun-thu` · `!calendar` (private date selector) · `!calendar week sun-thu | context` · `!calendar holiday|working YYYY-MM-DD | context` · advanced `!settings` / `!set <key> <value>`
+**Automation control:** `!control` · `!automation list|start|stop <key[,key...]|all>` · `!automation starter` for a quiet new cohort · `!times` · `!time jobs 22:30` · `!schedule jobs sun-thu` · `!calendar` (private date selector) · `!calendar week sun-thu | context` · `!calendar holiday|working YYYY-MM-DD | context` · advanced `!settings` / `!set <key> <value>`
 **Workshop:** `!workshop` / `!specialworkshop` (private controls) · `!workshopannounce` (confirmation request) · `!workshoppoll`
 **Forwarder:** in `#bot-admin`, `!forwarder status|start|stop` · `!forwarder set <srcId> <dstId>` (live validation; route changes stay OFF until started; temporary failures show WAITING and retry without erasing ON intent)
 **Reusable content:** `!contentsync source <server-id|control>` · `!contentsync run resources|jobhunting one|all` · `!contentsync auto resources|jobhunting on|off`
@@ -157,13 +181,24 @@ loaded for a later cohort. Core bot fields may be reworded or moved; if one is
 removed, validation blocks creation until `!formtemplate restorecore ...`
 restores it. Run `!formtemplate validate` before the one-time `!createforms`.
 
+The enrollment template collects required **Education**, **Detailed study
+status**, Dhaka area when applicable, and multi-select **Project domains**.
+Education covers
+(CSE/non-tech graduate or undergraduate, SSC, HSC, Diploma CST/non-tech, Other)
+and **Detailed study status** (master's, exact university year, diploma semester
+band, HSC year/board stage, SSC/school, graduated/not studying, Other). Both
+become visible Discord roles; email, phone, and gender remain private.
+For an existing cohort, run `!formtemplate upgraderoles confirm`; it updates
+only these role-producing definitions and preserves all other questions,
+durable field IDs, and responses.
+
 ---
 
 ## 5. Automatic Daily Timeline (Asia/Dhaka)
 
 These are defaults, not hard-coded obligations. Use `!control` to see the
 current server, `!time <name> HH:MM` to change a clock, `!schedule <key> <days>`
-to change days, and `!automation start|stop <key>` to change whether it runs.
+to change days, and `!automation start|stop <key[,key...]>` to change whether one or several run.
 Every change is saved only for the command's cohort and applies without a
 Render restart.
 
@@ -173,6 +208,8 @@ Render restart.
 | 6:00 AM Sun–Thu        | Outreach, interview, and communication templates (@everyone)          | respective channels   |
 | 5:00 AM Sun–Thu        | Dawn role prompt; first non-empty message in configured 05:00–07:00 window counts | dawn-focus-circle |
 | 7:10 AM Sun–Thu        | One history scan, horizontal Sheet batch, leave-aware report, restriction/survey | dawn-focus-circle |
+| 7:00 AM every workday  | Today’s goals, previous working-day carry-over, and profile checklist | daily-progress |
+| 7:15 AM when enabled   | Regional-hub rules and daily activities | each enabled regional hub |
 | 10 minutes after each successful non-silent attendance close/report | Two-consecutive-recorded-session attendance warning (`P`/approved `L` breaks the streak) | warning |
 | 8:00 AM every workday | Recovery check for any post-report attendance warning missed during a restart | warning |
 | 8:10 AM Monday & Wednesday | Two-day application-target follow-up | emergency |
@@ -187,10 +224,13 @@ Render restart.
 | 8:00 PM                | Outreach silent-students check (@everyone)                            | outreach-update       |
 | 6:00 PM Thursday       | Full weekly performance leaderboard (@everyone)                        | discussion            |
 | 8:00 PM alt days       | Question-score leaderboard (@everyone)                                 | workshop              |
-| 8:00 PM Thursday       | Priority for Referral / RTBR board (@everyone)                       | right-to-be-referred  |
+| 4:30 PM Wednesday      | Final mock-interview preparation reminder for all remaining students | communication-workshop |
+| 5:30 PM Wednesday      | Interview-led Top 10 / RTBR board (@everyone)                        | right-to-be-referred  |
 | 8:40 PM                | Workshop no-show mentions (@everyone)                                 | workshop              |
 | 9:00 PM                | "Form not open?" reminder                                             | bot-admin             |
 | ~10 PM                 | You: `!closeform` → attendance posts (@everyone + mentions + history) | discussion            |
+| 10:50 PM every workday | Color-banded daily/weekly progress board (restart-idempotent) | daily-progress |
+| Thursday 8:30 PM when enabled | Bounded regional participation and leader-accountability report | each enabled regional hub |
 | 10:30 PM               | Exhaustive daily-application check; individually mentions every active student and shows dated today, total tracker rows, new rows, and recent history | job-tracking-sheet |
 | 10:50 PM daily         | Silent idempotent interview + outreach reconciliation for the latest three cohort calendar days (including holidays/weekends) | internal; failures only in bot-admin |
 
@@ -200,14 +240,14 @@ without pings, only to that cohort's private `#bot-admin` for manual contact.
 
 Editable clock aliases are `formopen`, `formclose`, `outreach`, `jobs`,
 `questionplan`, `leaderboard`, `workshopannounce`, `workshopnoshow`,
-`weeklyreport`, `rtbr`, `resources`, `dmnudges`, `suggestions`,
+`weeklyreport`, `rtbr`, `mockinterview`, `mockinterviewcatchup`, `resources`, `dmnudges`, `suggestions`,
 `outreachprompt`, `interviewprompt`, `communicationprompt`,
 `attendancewarning`, `warningreport`, `jobemergency`, `interviewmorning`, `interviewreview`,
-`contentsync`, `activityreconcile`, `dawnreset`, and `dawncheck`. Question
+`contentsync`, `activityreconcile`, `regionaldaily`, `regionalweekly`, `dawnreset`, and `dawncheck`. Question
 counts/windows use `!set workshoptech`, `workshopcomm`, `discussiontech`,
 `qstart`, `qend`, and `qwindow`; run `!replanquestions` after changing the
-same day's plan. Workshop slots use `!set slots ...`. RTBR uses `!set rtbrdays`
-and `!set rtbrtop`.
+same day's plan. Workshop slots use `!set slots ...`. RTBR quantity uses
+`!set rtbrtop`; its fixed score window is the current Sunday through Wednesday.
 
 ---
 
@@ -215,7 +255,7 @@ and `!set rtbrtop`.
 
 **Rule of thumb: invite the bot with Administrator — all permission hassle disappears.**
 
-1. **Google:** create a Sheet → paste local backend v60 → CONFIG:
+1. **Google:** create a Sheet → paste local backend v65 → CONFIG:
    cohort name, blank FORM_ID if the bot creates Forms, new private SECRET_KEY
    → Deploy →
    **New deployment** → Web app → Execute as Me → **Anyone** → copy `/exec`

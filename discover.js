@@ -31,6 +31,8 @@ const NAME_MAP = {
   groupActivities: ['group-activities'],
   issues: ['issues', 'issue', 'leave-requests', 'leave-request'],
   eliminated: ['eliminated-students', 'eliminated-student', 'inactive-students'],
+  terminated: ['terminated-students', 'terminated-student', 'termination-log'],
+  dailyProgress: ['daily-progress', 'student-progress', 'progress'],
 };
 
 async function discoverChannels(client) {

@@ -7,7 +7,7 @@
 const { cohorts } = require('./config');
 const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 const { isOn } = require('./automations');
-const { getRoster, isExcluded, mention, requireCompleteIdentityCoverage, syncMembers } = require('./roster');
+const { getRoster, identityCoverage, isExcluded, mention, syncMembers } = require('./roster');
 const { getNumber, getSetting } = require('./settings');
 const { isScheduledToday } = require('./scheduler');
 const { scheduleAtSetting } = require('./runtime-schedule');
@@ -27,8 +27,22 @@ const { notifyRestriction } = require('./appeals');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const attendanceWarningTimers = new Map();
-const POST_ATTENDANCE_RETRY_MS = 15 * 60 * 1000;
-const POST_ATTENDANCE_MAX_ATTEMPTS = 3;
+const POST_ATTENDANCE_RETRY_DELAYS_MS = [
+  60 * 1000,
+  5 * 60 * 1000,
+  15 * 60 * 1000,
+  30 * 60 * 1000,
+  60 * 60 * 1000,
+];
+const POST_ATTENDANCE_MAX_ATTEMPTS = POST_ATTENDANCE_RETRY_DELAYS_MS.length + 1;
+
+function postAttendanceRetryDelay(attempts) {
+  const index = Math.min(
+    POST_ATTENDANCE_RETRY_DELAYS_MS.length - 1,
+    Math.max(0, Number(attempts || 1) - 1),
+  );
+  return POST_ATTENDANCE_RETRY_DELAYS_MS[index];
+}
 
 function attendanceFollowupKey(cohort) {
   return `post_attendance_followup_v1_${cohort.guildId}`;
@@ -164,8 +178,18 @@ async function sendPrivateContactReport(client, cohort, title, students, detailF
 }
 
 async function activeRoster(client, cohort) {
-  requireCompleteIdentityCoverage(await syncMembers(client, cohort), 'Activity report');
-  return (await getRoster(cohort, true)).filter(student => !isExcluded(cohort, student));
+  const coverage = identityCoverage(await syncMembers(client, cohort));
+  if (!coverage.ready) {
+    const admin = await client.channels.fetch(cohort.channels.supervisor).catch(() => null);
+    await admin?.send({
+      content: `⚠️ **Activity data unavailable for ${coverage.pendingCount} current member(s).** ` +
+        'The verified roster will continue; unresolved members are skipped and never guessed. Run `!profilecheck` for details.',
+      allowedMentions: { parse: [] },
+    }).catch(() => {});
+  }
+  const roster = (await getRoster(cohort, true)).filter(student => !isExcluded(cohort, student));
+  Object.defineProperty(roster, 'identityCoverage', { value: coverage, enumerable: false });
+  return roster;
 }
 
 async function sendLines(channel, lines, mentionEveryone = true) {
@@ -297,23 +321,59 @@ async function processAttendanceFollowup(client, cohort, pending) {
   }
 
   let state = { ...pending, status: 'pending', attempts: Number(pending.attempts || 0) + 1 };
-  await writeAttendanceFollowup(cohort, state);
+  let checkpointError = null;
+  const checkpoint = async nextState => {
+    try {
+      await writeAttendanceFollowup(cohort, nextState);
+      checkpointError = null;
+      return true;
+    } catch (error) {
+      checkpointError = error;
+      return false;
+    }
+  };
+  await checkpoint(state);
+  const stageErrors = [];
   if (!state.warningDone) {
-    if (plan.warning) await runAttendanceWarning(client, cohort, { endDate: state.reportDate });
-    state = { ...state, warningDone: true };
-    await writeAttendanceFollowup(cohort, state);
+    try {
+      if (plan.warning) await runAttendanceWarning(client, cohort, { endDate: state.reportDate });
+      state = { ...state, warningDone: true };
+      await checkpoint(state);
+    } catch (error) {
+      stageErrors.push(`warning: ${String(error?.message || error).slice(0, 220)}`);
+    }
   }
   if (!state.mailerDone) {
-    if (plan.mailer) {
-      const { runAttendanceMailer } = require('./mailer');
-      await runAttendanceMailer(client, cohort, state.reportDate, { automatic: true });
+    try {
+      if (plan.mailer) {
+        const { runAttendanceMailer } = require('./mailer');
+        await runAttendanceMailer(client, cohort, state.reportDate, { automatic: true });
+      }
+      state = { ...state, mailerDone: true };
+      await checkpoint(state);
+    } catch (error) {
+      stageErrors.push(`mailer: ${String(error?.message || error).slice(0, 220)}`);
     }
-    state = { ...state, mailerDone: true };
-    await writeAttendanceFollowup(cohort, state);
   }
-  await writeAttendanceFollowup(cohort, { ...state, status: 'completed', completedAt: Date.now() });
+  if (stageErrors.length) {
+    const error = new Error(`Post-attendance stage failure (${stageErrors.join('; ')})`);
+    error.recoveryState = state;
+    error.actionsCompleted = false;
+    throw error;
+  }
+  const completed = { ...state, status: 'completed', completedAt: Date.now() };
+  if (!(await checkpoint(completed))) {
+    const error = new Error(
+      `follow-up actions completed, but the durable checkpoint was not saved: ${String(checkpointError?.message || checkpointError).slice(0, 240)}`,
+    );
+    // Keep the in-process retry from repeating email/warning actions. Gmail
+    // batch keys and warning incidents still protect a restart from duplicates.
+    error.recoveryState = { ...state, status: 'pending' };
+    error.actionsCompleted = true;
+    throw error;
+  }
   console.log(`[post-attendance] ${cohort.name} ${state.reportDate}: completed warning=${plan.warning} mailer=${plan.mailer}`);
-  return { completed: true };
+  return { completed: true, attempts: state.attempts };
 }
 
 function armAttendanceFollowup(client, cohort, pending) {
@@ -322,25 +382,47 @@ function armAttendanceFollowup(client, cohort, pending) {
   const delayMs = Math.max(0, Number(pending.dueAt || 0) - Date.now());
   const timer = setTimeout(async () => {
     let failed = false;
+    let recoveryState = pending;
     try {
-      await processAttendanceFollowup(client, cohort, pending);
+      const result = await processAttendanceFollowup(client, cohort, pending);
+      if (Number(result?.attempts || 0) > 1) {
+        const admin = await client.channels.fetch(cohort.channels.supervisor).catch(() => null);
+        await admin?.send({
+          content: `✅ Post-attendance recovery completed for **${pending.reportDate}** after **${result.attempts}** attempt(s). Idempotency checks prevented duplicate warnings and emails.`,
+          allowedMentions: { parse: [] },
+        }).catch(() => {});
+      }
     } catch (error) {
       failed = true;
+      recoveryState = error?.recoveryState || pending;
       console.error(`[post-attendance] ${cohort.name} warning/mailer check failed:`, error.message);
-      const admin = await client.channels.fetch(cohort.channels.supervisor).catch(() => null);
-      await admin?.send({
-        content: `❌ Post-attendance warning/mailer processing for **${pending.reportDate}** failed and remains queued for recovery: ${String(error.message).slice(0, 250)}`,
-        allowedMentions: { parse: [] },
-      }).catch(() => {});
+      const attempts = Math.max(1, Number(recoveryState.attempts || 1));
+      const willRetry = attempts < POST_ATTENDANCE_MAX_ATTEMPTS;
+      if (attempts === 1 || !willRetry) {
+        const admin = await client.channels.fetch(cohort.channels.supervisor).catch(() => null);
+        const prefix = error?.actionsCompleted
+          ? '⚠️ Warning/email actions completed, but their durable checkpoint needs repair.'
+          : '❌ One or more warning/email stages did not complete.';
+        await admin?.send({
+          content: `${prefix} **${pending.reportDate}** remains ${willRetry ? 'queued for automatic recovery' : 'durably pending for the next scheduled/startup recovery'}: ${String(error.message).slice(0, 260)}${willRetry ? `\nNext retry is in **${Math.round(postAttendanceRetryDelay(attempts) / 60000)} minute(s)**. Sent email batches and warning incidents are idempotent and will not duplicate.` : '\nRun `!doctor post`; a persistent authorization rejection means this cohort’s Apps Script URL/key deployment must be repaired.'}`,
+          allowedMentions: { parse: [] },
+        }).catch(() => {});
+      }
     } finally {
       attendanceWarningTimers.delete(key);
-      if (failed && Number(pending.attempts || 0) + 1 < POST_ATTENDANCE_MAX_ATTEMPTS) {
+      if (failed && Number(recoveryState.attempts || 0) < POST_ATTENDANCE_MAX_ATTEMPTS) {
         const latest = await readAttendanceFollowup(cohort).catch(() => null);
         const retry = {
-          ...(latest?.reportDate === pending.reportDate ? latest : pending),
+          ...recoveryState,
+          ...(latest?.reportDate === pending.reportDate ? latest : {}),
           status: 'pending',
-          attempts: Number(pending.attempts || 0) + 1,
-          dueAt: Date.now() + POST_ATTENDANCE_RETRY_MS,
+          attempts: Math.max(
+            Number(recoveryState.attempts || 0),
+            Number(latest?.reportDate === pending.reportDate ? latest.attempts : 0),
+          ),
+          warningDone: recoveryState.warningDone === true || latest?.warningDone === true,
+          mailerDone: recoveryState.mailerDone === true || latest?.mailerDone === true,
+          dueAt: Date.now() + postAttendanceRetryDelay(recoveryState.attempts),
         };
         await writeAttendanceFollowup(cohort, retry).catch(() => {});
         armAttendanceFollowup(client, cohort, retry);
@@ -360,7 +442,15 @@ async function recoverAttendanceFollowup(client, cohort) {
 
 async function scheduleAttendanceWarningAfterReport(client, cohort, reportDate, delayMs = 10 * 60 * 1000) {
   if (!validDateKey(reportDate)) return { scheduled: false, reason: 'invalid-report-date' };
-  const existing = await readAttendanceFollowup(cohort);
+  let existing = null;
+  let stateReadError = null;
+  try {
+    existing = await readAttendanceFollowup(cohort);
+  } catch (error) {
+    // Warning incidents and mail batches have their own durable idempotency
+    // keys. A transient queue-state read must not discard the follow-up.
+    stateReadError = error;
+  }
   if (existing?.reportDate === reportDate && existing.status === 'completed') {
     return { scheduled: false, duplicate: true, completed: true };
   }
@@ -372,8 +462,19 @@ async function scheduleAttendanceWarningAfterReport(client, cohort, reportDate, 
     warningDone: existing?.reportDate === reportDate && existing.warningDone === true,
     mailerDone: existing?.reportDate === reportDate && existing.mailerDone === true,
   };
-  await writeAttendanceFollowup(cohort, pending);
-  return armAttendanceFollowup(client, cohort, pending);
+  let durable = true;
+  let stateWriteError = null;
+  try {
+    await writeAttendanceFollowup(cohort, pending);
+  } catch (error) {
+    durable = false;
+    stateWriteError = error;
+  }
+  return {
+    ...armAttendanceFollowup(client, cohort, pending),
+    durable,
+    stateWarning: String(stateWriteError?.message || stateReadError?.message || '').slice(0, 220),
+  };
 }
 
 async function runJobEmergency(client, cohort) {
@@ -588,3 +689,5 @@ module.exports.privateContactLines = privateContactLines;
 module.exports.sendPrivateContactReport = sendPrivateContactReport;
 module.exports.withoutInterviews = withoutInterviews;
 module.exports.activityResultLine = activityResultLine;
+module.exports.postAttendanceRetryDelay = postAttendanceRetryDelay;
+module.exports.POST_ATTENDANCE_MAX_ATTEMPTS = POST_ATTENDANCE_MAX_ATTEMPTS;

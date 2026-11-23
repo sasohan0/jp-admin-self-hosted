@@ -10,6 +10,7 @@
 // ============================================================
 const { cohorts } = require('./config');
 const { clearCache } = require('./roster');
+const { appsScriptPost } = require('./apps-script-api');
 
 module.exports = function registerLocations(client) {
   client.on('messageCreate', async (msg) => {
@@ -30,13 +31,9 @@ module.exports = function registerLocations(client) {
 
     await msg.reply(`⏳ Filling Bot_Map locations from **${tab || 'the active enrollment response tab'}** (column ~ "${column || 'region/location'}")...`);
     try {
-      const res = await fetch(cohort.appsScriptUrl, {
-        method: 'POST', redirect: 'follow',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: cohort.apiKey, action: 'fillLocations', tab, column }),
-      });
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
+      const data = await appsScriptPost(cohort, {
+        action: 'fillLocations', tab, column,
+      }, { idempotent: true, label: 'Location fill' });
       clearCache(cohort);
 
       const fields = [

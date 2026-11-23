@@ -27,6 +27,11 @@ jobs, outreach, or aggregate activity reports. `!repairpipelines` repairs rows
 only for those verified identities without deleting history. For a new cohort,
 run `!automation starter` once: quiet essentials stay enabled and noisy
 programme channels remain hidden until their matching automation starts.
+
+After deploying Apps Script v61, run `!restorerolesfromintake all` and then
+`!rolerepair`. This restores separate education and detailed study-status roles
+from each member's latest structured intake response without printing contact
+details or gender.
 `!checkattendance` and `!checkjobsheets` are private diagnostics; they do not
 ping students. Fix every required `!doctor` failure before enabling public
 automation. Optional features such as Groq may remain off if intentionally not
@@ -98,16 +103,15 @@ Set the operating values in private:
 !control
 ```
 
-Use `!target <metric> <amount>`, `!time <name> HH:MM`, `!schedule <feature> <days>`, and `!automation start|stop <key>` only after reviewing the current values. `weeklyreport` and `leaderboard` have separate switches and schedules. A manual command remains available even when its automatic switch is off. Before the first public run, use `!doctor schedules` and confirm the cohort timezone/work calendar.
+Use `!target <metric> <amount>`, `!time <name> HH:MM`, `!schedule <feature> <days>`, and `!automation start|stop <key key...>` only after reviewing the current values. `weeklyreport` and `leaderboard` have separate switches and schedules. A manual command remains available even when its automatic switch is off. Before the first public run, use `!doctor schedules` and confirm the cohort timezone/work calendar.
 
 `!rtbr` additionally reconciles the visible **Right to Be Referred** role. Set
 the qualification count, rolling window, and weekly clock with:
 
 ```text
 !rtbr top 10
-!rtbr days 7
-!rtbr time 20:00
-!schedule rtbr thu
+!rtbr time 17:30
+!schedule rtbr wed
 ```
 
 The calculation requires verified current Discord identities before changing

@@ -26,12 +26,19 @@ const {
   identityRoleName,
 } = require('./onboarding-groups');
 const {
+  DHAKA_AREAS_BY_ZONE,
   DHAKA_SUBREGIONS,
+  DHAKA_ZONES,
   DIVISIONS,
+  EDUCATION_BACKGROUNDS,
+  EDUCATION_PREFIX,
   ENGLISH_ROLES,
   LEGACY_IDENTITY_PREFIX,
   READINESS_ROLES,
+  PROJECT_TYPES,
   SKILLS,
+  STUDY_STATUSES,
+  STUDY_STATUS_PREFIX,
   WORK_MODE_ROLES,
   expectedRoleNames,
   isManagedProfileRoleName,
@@ -51,6 +58,10 @@ const QUESTIONS = {
   subregion: {
     placeholder: '2/5 — Current Dhaka area',
     options: DHAKA_SUBREGIONS.map(value => [value, value]),
+  },
+  dhakaZone: {
+    placeholder: '2/5 — Choose your Dhaka zone first',
+    options: DHAKA_ZONES.map(value => [value, value]),
   },
   availability: {
     placeholder: '3/5 — Current job-search availability',
@@ -72,9 +83,22 @@ const QUESTIONS = {
       ['Basic', 'basic'], ['Advanced', 'advanced'], ['Expert', 'expert'],
     ],
   },
+  education: {
+    placeholder: 'Education category',
+    options: EDUCATION_BACKGROUNDS.map(value => [value, value]),
+  },
+  studyStage: {
+    placeholder: 'Detailed current study status',
+    options: STUDY_STATUSES.map(value => [value, value]),
+  },
   skills: {
     placeholder: 'Select every true skill (multiple allowed)',
     options: SKILLS.map(value => [value, value]),
+    multiple: true,
+  },
+  projectTypes: {
+    placeholder: 'Select every real project type (optional)',
+    options: PROJECT_TYPES.map(value => [value, value]),
     multiple: true,
   },
 };
@@ -104,24 +128,16 @@ const roleReminderTimers = new Map();
 const ROLE_REMINDER_DELAY_MS = 2 * 60 * 60 * 1000;
 
 async function getState(cohort, key) {
-  const url = `${cohort.appsScriptUrl}?action=getstate&k=${encodeURIComponent(key)}&key=${encodeURIComponent(cohort.apiKey)}`;
-  const res = await fetch(url, { redirect: 'follow' });
-  const data = await res.json();
-  if (data.error) throw new Error(data.error);
+  const data = await appsScriptGet(cohort, { action: 'getstate', k: key }, {
+    label: 'Onboarding state read',
+  });
   return data.value || '';
 }
 
 async function setState(cohort, key, value) {
-  const res = await fetch(cohort.appsScriptUrl, {
-    method: 'POST', redirect: 'follow',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key: cohort.apiKey, action: 'setState', k: key, v: String(value || '') }),
-  });
-  const text = await res.text();
-  let data;
-  try { data = JSON.parse(text); } catch { throw new Error('Sheet state API returned non-JSON'); }
-  if (data.error) throw new Error(data.error);
-  return data;
+  return appsScriptPost(cohort, {
+    action: 'setState', k: key, v: String(value || ''),
+  }, { idempotent: true, label: 'Onboarding state write' });
 }
 
 function parseRecord(value) {
@@ -140,10 +156,9 @@ async function saveRecord(cohort, record) {
 
 async function loadAllRecords(cohort) {
   const prefix = userPrefix(cohort);
-  const url = `${cohort.appsScriptUrl}?action=getstates&prefix=${encodeURIComponent(prefix)}&key=${encodeURIComponent(cohort.apiKey)}`;
-  const res = await fetch(url, { redirect: 'follow' });
-  const data = await res.json();
-  if (data.error) throw new Error(data.error);
+  const data = await appsScriptGet(cohort, { action: 'getstates', prefix }, {
+    label: 'Onboarding states read',
+  });
   return Object.entries(data.states || {}).map(([key, value]) => {
     const record = parseRecord(value);
     if (!record) return null;
@@ -166,11 +181,15 @@ function recordWithAssignedRoleNames(record, roleNames) {
   return {
     ...(record || {}),
     division: current.division || assigned.division,
+    dhakaZone: current.dhakaZone || assigned.dhakaZone,
     subregion: current.subregion || assigned.subregion,
     availability: current.availability || assigned.availability,
     jobFocus: current.jobFocus || assigned.jobFocus,
     englishLevel: current.englishLevel || assigned.englishLevel,
+    education: current.education || assigned.education,
+    studyStage: current.studyStage || assigned.studyStage,
     skills: current.skills.length ? current.skills : assigned.skills,
+    projectTypes: current.projectTypes.length ? current.projectTypes : assigned.projectTypes,
   };
 }
 
@@ -223,7 +242,10 @@ async function waitForRoleProfile(cohort, userId, options = {}) {
 }
 
 function needsAvailabilityReview(record) {
-  return record.availability === 'full_time' && ['school', 'college', 'university_early'].includes(record.studyStage);
+  const status = roleProfile(record).studyStage;
+  return record.availability === 'full_time' && (
+    /University [123](st|nd|rd) Year|Diploma [1-6]|HSC|SSC|School/.test(status)
+  );
 }
 
 function progress(record) {
@@ -234,6 +256,8 @@ function progress(record) {
     profile.availability,
     profile.jobFocus,
     profile.englishLevel,
+    profile.education,
+    profile.studyStage,
     profile.skills.length ? 'skills' : '',
     record.rulesAccepted,
   ].filter(Boolean).length;
@@ -285,9 +309,9 @@ async function applyProfileRoles(member, input) {
   const remove = member.roles.cache.filter(role =>
     (isManagedProfileRoleName(role.name) || role.name.startsWith(LEGACY_IDENTITY_PREFIX)) &&
     !desiredIds.has(role.id)).map(role => role.id);
-  if (remove.length) await member.roles.remove(remove, 'JP ADMIN role-profile reconciliation');
   const add = roles.filter(role => !member.roles.cache.has(role.id));
   if (add.length) await member.roles.add(add, 'JP ADMIN role-profile reconciliation');
+  if (remove.length) await member.roles.remove(remove, 'JP ADMIN role-profile reconciliation');
   return { profile, roles: names, removedLegacy: remove.filter(id =>
     member.guild.roles.cache.get(id)?.name.startsWith(LEGACY_IDENTITY_PREFIX)).length };
 }
@@ -384,7 +408,14 @@ async function maybeFinalizeGroups(cohort, guild) {
 }
 
 function selectRow(field, record) {
-  const question = QUESTIONS[field];
+  const profile = roleProfile(record);
+  const base = QUESTIONS[field];
+  const question = field === 'subregion'
+    ? { ...base, options: (DHAKA_AREAS_BY_ZONE[profile.dhakaZone] || []).map(value => [value, value]) }
+    : base;
+  if (!question?.options?.length || question.options.length > 25) {
+    throw new Error(`Onboarding option catalog for ${field} must contain 1-25 choices.`);
+  }
   const selected = question.multiple
     ? new Set(Array.isArray(record[field]) ? record[field] : [])
     : record[field];
@@ -404,7 +435,8 @@ function selectRow(field, record) {
 function pageButtons() {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('onboard:page_core').setLabel('Location & availability').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('onboard:page_skills').setLabel('Skills & rules').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('onboard:page_skills').setLabel('Education & skills').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('onboard:page_projects').setLabel('Projects & rules').setStyle(ButtonStyle.Secondary),
   );
 }
 
@@ -422,14 +454,25 @@ function questionnaireRows(record, rulesUrl, page = '') {
   const rules = new ButtonBuilder().setLabel('Open rules').setStyle(ButtonStyle.Link).setURL(rulesUrl);
   if (activePage === 'skills') {
     return [
+      selectRow('education', record),
+      selectRow('studyStage', record),
       selectRow('skills', record),
+      new ActionRowBuilder().addComponents(rules, accept),
+      pageButtons(),
+    ];
+  }
+  if (activePage === 'projects') {
+    return [
+      selectRow('projectTypes', record),
       new ActionRowBuilder().addComponents(rules, accept),
       pageButtons(),
     ];
   }
   return [
     selectRow('division', record),
-    ...(profile.division === 'Dhaka' ? [selectRow('subregion', record)] : []),
+    ...(profile.division === 'Dhaka'
+      ? [profile.dhakaZone ? selectRow('subregion', record) : selectRow('dhakaZone', record)]
+      : []),
     selectRow('availability', record),
     selectRow('jobFocus', record),
     selectRow('englishLevel', record),
@@ -441,14 +484,17 @@ function questionnaireContent(record) {
   const profile = roleProfile(record);
   const missing = missingRoleProfileFields(record);
   const lines = [
-    `**Bootcamp role profile — ${done}/7 complete**`,
-    'Choose accurate answers only. These selections create visible Discord roles; contact details and private study information are not posted.',
+    `**Bootcamp role profile — ${done}/9 complete**`,
+    'Choose accurate answers only. These selections create visible Discord roles; contact details and gender remain private.',
   ];
   if (profile.division) lines.push(`📍 **Location:** ${profile.division}${profile.subregion ? ` · ${profile.subregion}` : ''}`);
   if (profile.availability && READINESS_ROLES[profile.availability]) lines.push(`🎯 **Availability:** ${READINESS_ROLES[profile.availability]}`);
   if (profile.jobFocus && WORK_MODE_ROLES[profile.jobFocus]) lines.push(`💼 **Work mode:** ${WORK_MODE_ROLES[profile.jobFocus]}`);
   if (profile.englishLevel && ENGLISH_ROLES[profile.englishLevel]) lines.push(`🗣️ **Communication:** ${ENGLISH_ROLES[profile.englishLevel]}`);
+  if (profile.education) lines.push(`🎓 **Education:** ${EDUCATION_PREFIX}${profile.education}`);
+  if (profile.studyStage) lines.push(`📚 **Study status:** ${STUDY_STATUS_PREFIX}${profile.studyStage}`);
   if (profile.skills.length) lines.push(`🧰 **Skills:** ${profile.skills.join(', ')}`);
+  if (profile.projectTypes.length) lines.push(`🏗️ **Project domains:** ${profile.projectTypes.join(', ')}`);
   if (needsAvailabilityReview(record)) {
     lines.push('⚠️ **Please review your availability:** full-time job readiness may conflict with your current study stage. Choose “limited” or “study first” if full-time work would interrupt your education.');
   }
@@ -534,7 +580,7 @@ async function ensureOnboardingPanel(client, cohort, rulesMessage) {
   const channel = await client.channels.fetch(cohort.channels.welcome);
   const rulesUrl = rulesMessage.url || `https://discord.com/channels/${cohort.guildId}/${cohort.channels.rules}/${rulesMessage.id}`;
   const payload = {
-    content: '## 👋 Welcome to the Bootcamp\nRead the rules, complete your private contact profile, then finish the role-profile questions. Email and phone stay private. Location, availability, work mode, English level and honestly selected skills become separate Discord roles. Existing and new members can update their answers safely.',
+    content: '## 👋 Welcome to the Bootcamp\nRead the rules, complete your private contact profile, then finish the role-profile questions. Email and gender stay private. Location, education category, detailed study status, availability, work mode, English level and honestly selected skills become separate Discord roles. Existing and new members can update their answers safely.',
     components: publicComponents(rulesUrl, cohort),
     allowedMentions: { parse: [] },
   };
@@ -574,8 +620,12 @@ async function processOnboardingAnswer(client, interaction, cohort, field, value
   const member = await interaction.guild.members.fetch(interaction.user.id);
   let record = recordWithAssignedRoles(await loadRecord(cohort, interaction.user.id), member);
   if (field === 'rulesAccepted') record.rulesAccepted = true;
-  else record[field] = field === 'skills' ? [...new Set(value)] : value;
-  if (field === 'division' && value !== 'Dhaka') record.subregion = '';
+  else record[field] = ['skills', 'projectTypes'].includes(field) ? [...new Set(value)] : value;
+  if (field === 'division' && value !== 'Dhaka') {
+    record.dhakaZone = '';
+    record.subregion = '';
+  }
+  if (field === 'dhakaZone') record.subregion = '';
   if (isComplete(record) && !record.completedAt) record.completedAt = new Date().toISOString();
   await saveRecord(cohort, record);
 
@@ -583,7 +633,10 @@ async function processOnboardingAnswer(client, interaction, cohort, field, value
 
   record = await loadRecord(cohort, interaction.user.id);
   const rulesUrl = await rulesMessageUrl(client, cohort);
-  await interaction.editReply({ content: questionnaireContent(record), components: questionnaireRows(record, rulesUrl) });
+  await interaction.editReply({
+    content: questionnaireContent(record),
+    components: questionnaireRows(record, rulesUrl, field === 'projectTypes' ? 'projects' : ''),
+  });
 }
 
 async function postOnboardingStatus(msg, cohort) {
@@ -624,7 +677,7 @@ async function postOnboardingStatus(msg, cohort) {
           full_time: 'Full-time ready', limited: 'Limited availability', study: 'Study first',
         }).slice(0, 1024) },
       ],
-      footer: { text: 'Private gender and study-stage answers are never listed and never become Discord roles.' },
+      footer: { text: 'Gender and contact details remain private. Education and detailed study status are visible roles.' },
     }],
   });
   if (categories.missingProfile.length) {
@@ -760,7 +813,7 @@ async function postRoleProfileReminder(client, cohort, guild, channel, followup 
           : (index === 0 ? '## Complete your role profile' : '**More students who still need role-profile data:**'),
         ids.map(id => `<@${id}>`).join(' '),
         '',
-        'Use **Complete private onboarding** below. Select your real location, availability, work mode, English level and every skill you can genuinely demonstrate. Do not exaggerate skills. Answers are processed one member at a time.',
+        'Use **Complete private onboarding** below. Select your real location, education category, detailed study status, availability, work mode, English level and every skill you can genuinely demonstrate. Do not exaggerate skills. Answers are processed one member at a time.',
       ].join('\n'),
       components: onboardingOnlyComponents(rulesMessage.url),
       allowedMentions: { users: ids },
@@ -820,7 +873,7 @@ async function sendOnboardingReminder(client, cohort, guild, channel) {
         index === 0 ? '## Complete your private onboarding' : '**More students who still need private onboarding:**',
         ids.map(id => `<@${id}>`).join(' '),
         '',
-        'Use the button below to answer the private onboarding questions. Your gender and study-stage answers are not posted publicly.',
+        'Use the button below to answer the onboarding questions. Contact details and gender remain private; education and detailed study status become visible roles.',
       ].join('\n'),
       components: onboardingOnlyComponents(rulesMessage.url),
       allowedMentions: { users: ids },
@@ -902,7 +955,7 @@ async function runRoleRepairCommand(msg, client, cohort) {
     return msg.reply('Choose a text channel in this server, for example `!rolerepair #discussion`.');
   }
   await msg.reply({
-    content: 'Repairing independent location, availability, work-mode, English and skill roles from saved answers...',
+    content: 'Repairing independent location, education, detailed study-status, availability, work-mode, English and skill roles from saved answers...',
     allowedMentions: { parse: [] },
   });
   const result = await enqueue(`roles:${cohort.guildId}`, () => repairOnboardingRoles(cohort, msg.guild));
@@ -949,6 +1002,10 @@ async function restoreRolesFromIntake(msg, cohort) {
     discordIds: targets.map(member => member.id),
   }, { idempotent: true, label: 'Intake role-profile recovery' });
   const byId = new Map((data.profiles || []).map(profile => [String(profile.discordId), profile]));
+  const { clearCache, getRoster } = require('./roster');
+  clearCache(cohort);
+  const roster = await getRoster(cohort, true);
+  const { syncStatusRolesForIds } = require('./student-access');
   let restored = 0;
   const missing = [];
   const failures = [];
@@ -959,13 +1016,18 @@ async function restoreRolesFromIntake(msg, cohort) {
     const absent = missingRoleProfileFields(restoredProfile);
     if (absent.length) {
       missing.push(`${member.user.username} (${absent.join(', ')})`);
-      continue;
     }
     try {
       const existing = await loadRecord(cohort, member.id);
-      const record = { ...existing, ...restoredProfile, userId: member.id };
+      const supplied = Object.fromEntries(Object.entries(restoredProfile).filter(([, value]) =>
+        Array.isArray(value) ? value.length : Boolean(value)));
+      const record = { ...existing, ...supplied, userId: member.id, roleSyncPending: true };
       await saveRecord(cohort, record);
       await reconcileProfileRoles(cohort, member, record);
+      const status = await syncStatusRolesForIds(msg.client, cohort, [member.id], { guild: msg.guild, roster });
+      if (status.failed.length || status.missing.length) throw new Error('Status role repair remains pending');
+      const latest = await loadRecord(cohort, member.id);
+      if (latest.updatedAt === record.updatedAt) await saveRecord(cohort, { ...latest, roleSyncPending: false });
       restored += 1;
     } catch (error) {
       failures.push(`${member.user.username}: ${error.message}`);
@@ -974,7 +1036,7 @@ async function restoreRolesFromIntake(msg, cohort) {
   return msg.channel.send({
     content: [
       `✅ Intake role restore finished: **${restored}/${targets.length}** restored.`,
-      missing.length ? `No complete structured intake response: ${missing.slice(0, 15).join('; ')}` : '',
+      missing.length ? `Missing answers (available roles were still repaired): ${missing.slice(0, 15).join('; ')}` : '',
       failures.length ? `Failures: ${failures.slice(0, 10).join('; ')}` : '',
     ].filter(Boolean).join('\n').slice(0, 1950),
     allowedMentions: { parse: [] },
@@ -1061,12 +1123,13 @@ module.exports = function registerOnboarding(client) {
       return;
     }
 
-    if (interaction.isButton() && ['onboard:page_core', 'onboard:page_skills'].includes(interaction.customId)) {
+    if (interaction.isButton() && ['onboard:page_core', 'onboard:page_skills', 'onboard:page_projects'].includes(interaction.customId)) {
       await interaction.deferUpdate();
       try {
         const record = await loadRecord(cohort, interaction.user.id);
         const url = await rulesMessageUrl(client, cohort);
-        const page = interaction.customId.endsWith('core') ? 'core' : 'skills';
+        const page = interaction.customId.endsWith('core') ? 'core'
+          : (interaction.customId.endsWith('projects') ? 'projects' : 'skills');
         await interaction.editReply({ content: questionnaireContent(record), components: questionnaireRows(record, url, page) });
       } catch (err) {
         await interaction.editReply(`❌ Could not open role profile: ${err.message}`);
@@ -1185,5 +1248,8 @@ module.exports.repairOnboardingRoles = repairOnboardingRoles;
 module.exports.sendOnboardingReminder = sendOnboardingReminder;
 module.exports.applyProfileRoles = applyProfileRoles;
 module.exports.reconcileProfileRoles = reconcileProfileRoles;
+module.exports.loadRecord = loadRecord;
+module.exports.saveRecord = saveRecord;
+module.exports.loadAllRecords = loadAllRecords;
 module.exports.missingRoleProfileSnapshot = missingRoleProfileSnapshot;
 module.exports.postRoleProfileReminder = postRoleProfileReminder;

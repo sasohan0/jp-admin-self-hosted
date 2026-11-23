@@ -5,11 +5,10 @@
 //   !forms use <number|id>  -> set active attendance form
 // ============================================================
 const { cohorts } = require('./config');
+const { appsScriptGet } = require('./apps-script-api');
 
 async function api(cohort, params) {
-  const qs = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  const res = await fetch(`${cohort.appsScriptUrl}?key=${encodeURIComponent(cohort.apiKey)}&${qs}`, { redirect: 'follow' });
-  return res.json();
+  return appsScriptGet(cohort, params, { label: 'Attendance forms' });
 }
 
 function isFormsCommand(content) {

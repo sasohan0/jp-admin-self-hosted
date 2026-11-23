@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  EDUCATION_BACKGROUNDS,
+  PROJECT_TYPES,
   REQUIRED_KEYS,
   defaultTemplate,
   normalizeTemplate,
@@ -14,7 +16,7 @@ const {
 test('English defaults preserve the placement fields, bot keys, checkbox, and time support', () => {
   const result = validateTemplate(defaultTemplate());
   assert.deepEqual(result.errors, []);
-  assert.equal(result.template.enrollment.fields.length, 31);
+  assert.equal(result.template.enrollment.fields.length, 32);
   assert.equal(result.template.attendance.fields.length, 11);
   assert.doesNotMatch(JSON.stringify(result.template), /[\u0980-\u09ff]/, 'default student forms must be English-only');
   for (const kind of ['enrollment', 'attendance']) {
@@ -38,6 +40,14 @@ test('English defaults preserve the placement fields, bot keys, checkbox, and ti
   }
   assert.ok(result.template.attendance.fields.some(field => field.type === 'time'));
   assert.equal(result.template.attendance.fields.find(field => field.key === 'studentEmail').type, 'email');
+  assert.deepEqual(
+    result.template.enrollment.fields.find(field => field.key === 'education').choices,
+    [...EDUCATION_BACKGROUNDS]
+  );
+  assert.deepEqual(result.template.enrollment.fields.find(field => field.key === 'projectTypes').choices,
+    [...PROJECT_TYPES]);
+  assert.ok(PROJECT_TYPES.length <= 25);
+  assert.ok(Buffer.byteLength(JSON.stringify(result.template.enrollment), 'utf8') <= 8500);
 });
 
 test('supervisor field syntax parses choices, Other, and scale labels', () => {

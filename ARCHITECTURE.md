@@ -23,6 +23,8 @@ flowchart LR
     H --> B
 ```
 
+Mock-interview preparation is scheduled by guild and reads the verified roster plus the guild-scoped `Mock_Interview_Scores` ledger. Mentor scoring is private in `#bot-admin`; the assessment is persisted before a contact-free result is posted to `#communication-workshop`. Wednesday RTBR reads one bounded Apps Script aggregate, calculates the deterministic 60/40 score locally, saves the snapshot/history atomically, reconciles roles from a complete Discord member list, and edits the saved weekly message instead of creating duplicates.
+
 Discord is the user interface. The Apps Script Web App is the API layer over
 Google Sheets and Forms. The Sheet is the durable database. Groq is optional
 for AI-generated questions, scoring, interview preparation, matching, form
@@ -124,6 +126,18 @@ No broad Render API key is stored in the bot. A managed-state read or
 validation failure stops Discord login rather than silently reactivating an
 environment-retired cohort.
 
+The version-2 registry document separates its protected active `controlKey` from
+the immutable bootstrap backend. `!cohorts control <key>` (also available through
+the panel's Transfer control button) saves an owner-bound, confirmed transfer
+and restarts the service. The former control cohort can then be retired normally.
+Legacy registry arrays retain their original control key. Both the registry and
+global wake schedule continue using the original bootstrap Apps Script, even
+when its Discord cohort is retired; its deployment, credentials, and monitor
+must remain available. Only command authority and source-cohort behavior move to
+the new control guild. One atomic document stores membership and control identity;
+further writes are blocked until restart, and invalid/missing control membership
+fails closed. This requires no Apps Script source update or Render variable edit.
+
 There is no unified bot-admin channel or shared cohort command context. Every
 server keeps its own configured `#bot-admin`, supervisors, channels, forms,
 settings, automation switches, schedules, reports, onboarding state, and Sheet
@@ -155,6 +169,8 @@ workshop minute loop uses the same calendar through its own explicit gate.
 When none of the generic cohort identity variables exist, `config.js` loads the
 hard-coded EJP-13 cohort and reads its API URL/key from environment variables.
 This preserves the original deployment.
+The legacy identity module is imported only in actual legacy mode. Public
+packages omit it; installer, isolated and managed registry modes load without it.
 
 ### Isolated deployment mode
 
@@ -198,8 +214,8 @@ checked during changes.
 | Layer | Modules | Responsibility |
 | --- | --- | --- |
 | Configuration | `config.js`, `discover.js`, `channel-names.js` | Cohorts, channels, schedules/defaults, template matching |
-| Identity | `roster.js`, `discord-members.js`, `sync-command.js`, `missing.js`, `exclude.js`, `student-access.js` | Discord ↔ Sheet member mapping, eligibility, mutually exclusive status roles, and role/channel access rules |
-| External APIs | `groq.js`, `apps-script-api.js`, feature modules | AI queue/key rotation plus bounded, secret-safe Sheet Web App calls; reads/idempotent writes retry transient edge, network, timeout, and Apps Script lock failures, use a remote-completion grace after timeouts/locks, and confirm an isolated authentication rejection once |
+| Identity | `roster.js`, `discord-members.js`, `sync-command.js`, `missing.js`, `exclude.js`, `student-access.js` | Discord ↔ Sheet member mapping, eligibility, mutually exclusive status roles, and role/channel access rules. Full gateway-member timeouts fall back to a complete paginated REST listing; partial listings never reach roster writes. |
+| External APIs | `groq.js`, `apps-script-api.js`, feature modules | AI queue/key rotation plus bounded, secret-safe Sheet Web App calls; reads/idempotent writes retry transient edge, network, timeout, and Apps Script lock failures, use a remote-completion grace after timeouts/locks, and give stale-route authorization rejection a wider window only after that cohort backend succeeded recently. |
 | Runtime control | `automations.js`, `settings.js`, `scheduler.js`, `runtime-schedule.js`, `control-center.js`, `help.js`, `state.js` | Persistent switches, targets, editable local clock times, day schedules, private overview, searchable command catalog, warm-up |
 | Reporting/health | `reporter.js`, `doctor.js`, `perms.js`, `keepalive.js`, `runtime-health.js` | Activity logging, diagnostics, permissions, process liveness, and Discord-aware Render readiness |
 | Pure logic | `job-tracker.js`, `message-chunks.js`, `onboarding-groups.js`, `dawn-attendance.js`, `channel-names.js`, `forwarder-route.js` | Testable parsing/distribution/normalization without Discord |
@@ -211,7 +227,7 @@ checked during changes.
 `roster.js` loads `Bot_Map` plus manual exclusions through one `action=roster`
 execution and caches them for ten minutes. Discord membership is the active
 roster source of truth. `!syncmembers` submits only current non-bot,
-non-supervisor members to Apps Script v60, which corroborates current or
+non-supervisor members to Apps Script v65, which corroborates current or
 archived Discord IDs, OAuth intake Discord IDs, `All Data`, recognized
 enrollment responses, and safe identity/contact tabs discovered by their
 headers before rebuilding `Bot_Map`. A Discord ID is authoritative; username
@@ -226,7 +242,8 @@ public attendance and aggregate activity reports pause instead of silently
 omitting them. Historical synthetic-email rows are preserved for migration or
 audit but are never treated as active identities.
 Onboarding division may fill a missing profile region without exposing
-private onboarding answers in Discord. Portal-admitted members get a short
+private contact/gender answers in Discord. Education background and exact study
+status are separate visible managed roles. Portal-admitted members get a short
 profile synchronization grace period so the normal join handler does not send
 a redundant missing-data DM when all five private identity fields already exist.
 
@@ -235,7 +252,11 @@ Discord-primary roster before calculating results. Tracker-link, outreach, and
 interview event handlers also refresh and retry once when a current server
 member is not yet present in the cached roster. If a required report preflight
 fails, the run stops with a private supervisor error instead of silently
-publishing a partial list.
+publishing a partial list. A timed-out Discord gateway member stream retries
+through Discord's independent paginated REST member list and proceeds only
+after the full list is confirmed. Scheduled outreach failures before any public
+message receive bounded delayed retries; a partial public send is never
+automatically repeated.
 
 `!missingdata` is a supervisor-only dashboard in `#bot-admin`. `!profilecheck`
 first refreshes Discord-primary capture and reports end-to-end profile
@@ -272,6 +293,11 @@ Supervisors open/close the active Google Form through `formcontrol.js`.
 `!closeform` waits briefly and calls `attendance.js`, which reads the computed
 attendance result from Apps Script and posts a summary plus real absent mentions.
 Scheduled reminders alert supervisors if the form state is not as expected.
+Closing the Form is authoritative before its optional closed-screen text is
+changed. If Google rejects only that text, the bot retries it asynchronously
+without reopening the Form or delaying attendance. The post-attendance warning
+and mail stages checkpoint independently; stage retries use warning-incident
+and mail-batch idempotency so a lost checkpoint cannot duplicate delivery.
 The backend resolves attendance through collected email, the configured answer,
 exact roster name, Discord username, or Discord ID. Ambiguous/unmatched answers
 are never guessed, never count as present, and are returned only for a private
@@ -288,7 +314,7 @@ submission controls mood/interview summaries, and an explicit no-interview
 confirmation vetoes a contradictory Yes. The shared form trigger continues to
 process enrollment submissions.
 
-Apps Script v60 also exposes a private date-bounded absence report and
+Apps Script v65 also exposes a private date-bounded absence report and
 attendance roster/response audit. The Node
 side parses `current`, `previous`, a date, or month-week phrases such as
 `july week 1`, then renders contact-rich TSV only inside `#bot-admin`. After
@@ -299,7 +325,7 @@ three-or-more recorded-session absence runs from the current or previous week;
 Form definitions originate in `form-templates.js`. `cohort-admin.js` stores the
 working enrollment and attendance definitions separately in guild-namespaced
 Apps Script state and can copy them into named reusable pairs. Creation sends a
-validated definition to Apps Script v60, which supports text, paragraph,
+validated definition to Apps Script v65, which supports text, paragraph,
 choice, checkbox, scale, date, and time fields. Semantic field keys are saved
 with the created Forms so edited student-facing wording does not break roster
 or attendance header lookup.
@@ -347,6 +373,52 @@ progress output. `student-reports.js` exposes the same aggregates,
 contacts, and serialized interview history only in `#bot-admin`. Its
 needs-attention choice uses only the two primary metrics and flags applications
 or attendance below half of their configured period target.
+
+`daily-progress.js` uses the same verified performance/profile sources for a
+07:00 working-day goal board and 22:50 progress board in `#daily-progress`.
+Carry-over is the unfinished scheduled applications/outreach expectation from
+earlier working days in the current week. Bands are fixed at Golden 85%, Green
+70%, Yellow 50%, and red below 50%. It reports only recorded active days and
+never infers passive Discord reading time. Durable per-date markers prevent a
+restart from duplicating scheduled posts.
+
+`regional-hubs.js` owns opt-in division and Remote Focus collaboration spaces.
+It reuses the shared role taxonomy and channel normalizer, applies explicit
+role-based channel access without replacing unrelated overwrites, and persists
+guild-scoped configuration, public leader commitments, and per-hub completion
+markers through Apps Script state. Its setup wizard preselects division hubs at
+or above the chosen member threshold and merges smaller divisions into one
+channel carrying all included division roles and names. Approval creates all
+selected hubs, posts 48-hour commitment surveys, and schedules durable,
+restart-recovered automatic leader appointment/announcement. Daily guidance and weekly reports are
+separately switchable. Reports scan at most 1,000 current-week messages, count
+only structured job posts containing a link, expose no contact data, and isolate
+one unavailable hub from the remaining scheduled work. Disabling locks a hub but
+does not delete its messages, roles, commitments, or report history.
+
+The same module registers the guild-scoped `/regional` supervisor panel. It
+opens UI components before external state reads, persists pinned routine IDs,
+supports native polls/manual challenges, and can combine selected enabled hubs
+by unioning their access roles. A merge creates or reuses the combined channel
+and locks—never deletes—the source channels. Student support controls publish
+only anonymous, non-medical peer-support prompts and are rate-limited per member.
+
+`inter-hub-contests.js` builds one cohort-local read-only contest arena from the
+enabled regional access roles. The current definition and bounded Discord-ID
+index are separate from per-student private entry state, avoiding one oversized
+record and keeping public output contact-free. Interactive modals are shown or
+deferred before external I/O. Quiz questions are individualized, timed, and
+stored before the answer button appears; submissions are locked before optional
+AI scoring begins. Automatic scores are criteria-bound and manually overridable.
+Deadline timers are restored after restart, and closing edits the contest card
+then publishes a hub/candidate leaderboard without raw answers or feedback.
+
+`moderation.js` owns the destructive termination boundary. A supervisor command
+creates a private, expiring evidence preview; confirmation refreshes cohort-local
+Sheet facts and Discord kickability. Both contact-free public notices are sent
+before the verified inactive transition and kick. Failure changes those notices
+to paused and attempts rollback, while completed records are kept in bounded,
+guild-namespaced state.
 
 `Jobs_Daily` and `Outreach_Daily` remain the durable activity logs. Outreach
 events carry immutable Discord message IDs, so live retries and history
@@ -527,8 +599,12 @@ Once enabled, a transient startup/channel lookup failure leaves durable ON
 intent intact, reports WAITING, and retries every five minutes and on the next
 matching post. `!doctor forwarder` exposes this state.
 `forwarder-route.js` owns the pure persisted-route selection and one-time
-deprecated-destination migration. Forwarded text suppresses mentions so an EJP
-role or `@everyone` cannot accidentally notify STRIDE members.
+deprecated-destination migration. Because Discord role IDs are guild-specific,
+forwarding resolves each source role ID to its name and substitutes the unique
+same-name destination role ID (with normalized punctuation matching). If no
+unique destination role exists, it emits readable plain role text instead of
+`@unknown-role`. Forwarded text still suppresses mention notifications so a
+role or `@everyone` cannot accidentally notify destination members.
 
 ### Onboarding flow
 
@@ -543,14 +619,22 @@ the onboarding serialization queue consumes both success and rejection paths
 so a Discord opcode-8 rate limit cannot terminate the process.
 
 Every saved answer is serialized per guild and reconciled into independent
-`Division ·`, `Dhaka Area ·`, `Availability ·`, `Work Mode ·`, `English ·`, and
-multi-value `Skill ·` roles. The migration removes legacy `Bootcamp · ... ·
+`Division ·`, derived `Dhaka Zone ·`, `Dhaka Area ·`, `Availability ·`,
+`Work Mode ·`, `English ·`, multi-value `Skill ·`, and multi-value `Project ·`
+roles. Dhaka areas come from one shared six-zone catalog; every Discord selector
+is bounded below the 25-option API limit. The migration removes legacy `Bootcamp · ... ·
 Fruit` assignments from members without deleting role objects or history.
-Intake resubmission updates the same Discord-ID-keyed record and triggers the
-same reconciliation. A role sync missed while Discord is offline is marked
-pending and repaired with the explicit `!rolerepair` command; reconnect itself
-does not mutate an entire cohort. Only a pending two-hour reminder timer is
-restored at startup.
+Intake resubmission updates the same Discord-ID-keyed record and triggers profile
+and verified status-role synchronization. `intake-role-recovery.js` consumes a
+durable pending flag at readiness and every five minutes, for at most 25 IDs per
+guild. It preserves newer answers and deliberate inactive/hired/left decisions.
+New identity rows explicitly start white so adjacent inactive-row formatting
+cannot restrict a new member; existing status fills remain authoritative.
+Intake and bot state now share the `ST_ob_` namespace. Compatibility reads merge
+legacy raw `ob_` answers with newer canonical records, retaining rules acceptance;
+an explicit canonical reset prevents old intake data from reappearing.
+Weekly Top 10 publication upserts the selected week in one all-weeks report tab;
+legacy history and private assessment/task ledgers remain preserved hidden.
 
 `group-activities.js` consumes only populated `Division ·` roles. It creates or
 reuses `#group-activities` and one private thread per populated role, adding

@@ -29,6 +29,7 @@ const { getSetting, getNumber, parseSlots, resolveChannel, setSetting } = requir
 const { normalizeTime } = require('./runtime-schedule');
 const { validDateKey } = require('./work-calendar');
 const { ROLE_NAME } = require('./dawn-discipline');
+const { appsScriptPost } = require('./apps-script-api');
 
 const fired = {};          // cohort -> Set('day:event')
 const todayAttendance = {}; // cohort -> { day, emails:Set }
@@ -485,11 +486,9 @@ async function closePoll(client, cohort, slot, msgs, manual = false) {
     const day = dhakaToday(cohort.timezone);
     const entries = [...attended.values()].map(s => ({ email: s.email, name: s.name }));
     if (entries.length) {
-      await fetch(cohort.appsScriptUrl, {
-        method: 'POST', redirect: 'follow',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: cohort.apiKey, action: 'logWorkshop', date: day, slot: slot.name, entries }),
-      });
+      await appsScriptPost(cohort, {
+        action: 'logWorkshop', date: day, slot: slot.name, entries,
+      }, { idempotent: true, label: 'Workshop attendance save' });
     }
     const rec = (todayAttendance[cohort.guildId] = todayAttendance[cohort.guildId] || { day, emails: new Set() });
     if (rec.day !== day) { rec.day = day; rec.emails = new Set(); }

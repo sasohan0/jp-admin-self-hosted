@@ -5,10 +5,43 @@ const {
   assertInstallerOwnerRetained,
   deriveRegistryKey,
   parseSupervisorCommand,
+  parseCohortCommand,
+  resolveCohortTarget,
+  validateTransferPreview,
   parseSupervisorIds,
   supervisorListPayload,
   validateDeployHookUrl,
 } = require('./cohort-manager');
+
+test('cohort lifecycle commands require an explicit replacement and preserve command boundaries', () => {
+  assert.deepEqual(parseCohortCommand(' !COHORTS CONTROL wave_2_13 '), { action: 'control', target: 'wave_2_13' });
+  assert.deepEqual(parseCohortCommand('!cohorts unprotect scpc13 wave_2_13'), { action: 'control', source: 'scpc13', target: 'wave_2_13' });
+  assert.deepEqual(parseCohortCommand('!cohorts retire SCPC-13'), { action: 'retire', target: 'SCPC-13' });
+  assert.deepEqual(parseCohortCommand('!cohorts'), { action: 'panel' });
+  assert.equal(parseCohortCommand('!cohortswrong'), null);
+  assert.throws(() => parseCohortCommand('!cohorts unprotect scpc13'), /replacement/);
+  assert.deepEqual(parseCohortCommand('!cohorts retire all'), { action: 'retire', target: 'all' });
+});
+
+test('cohort selection resolves only exact keys, guild IDs, and unambiguous normalized names', () => {
+  const entries = [{ registryKey: 'scpc13', guildId: '123', name: 'SCPC-13' }, { registryKey: 'wave_2_13', guildId: '456', name: 'WAVE-2 (13)' }];
+  assert.equal(resolveCohortTarget('SCPC-13', entries).registryKey, 'scpc13');
+  assert.equal(resolveCohortTarget('wave_2_13', entries).guildId, '456');
+  assert.equal(resolveCohortTarget('456', entries).registryKey, 'wave_2_13');
+  assert.throws(() => resolveCohortTarget('all', entries), /Unknown or ambiguous/);
+  assert.throws(() => resolveCohortTarget('scpc-13', [...entries, { name: 'SCPC 13' }]), /ambiguous/);
+});
+
+test('control transfer previews bind owner, originating guild, source control and expiry', () => {
+  const preview = { actorId: 'mentor', guildId: 'origin', source: 'scpc13', target: 'wave', expires: 100 };
+  const context = { userId: 'mentor', guildId: 'origin', controlKey: 'scpc13' };
+  assert.equal(validateTransferPreview(preview, context, 50), preview);
+  assert.throws(() => validateTransferPreview(preview, { ...context, userId: 'other' }, 50), /Only the supervisor/);
+  assert.throws(() => validateTransferPreview(preview, { ...context, guildId: 'elsewhere' }, 50), /same server/);
+  assert.throws(() => validateTransferPreview(preview, { ...context, controlKey: 'wave' }, 50), /Control has changed/);
+  assert.throws(() => validateTransferPreview(preview, context, 100), /expired/);
+  assert.throws(() => validateTransferPreview(null, context, 50), /expired/);
+});
 
 test('cohort manager derives stable registry keys from display names', () => {
   assert.equal(deriveRegistryKey(' EJP-14 / Evening '), 'ejp_14_evening');

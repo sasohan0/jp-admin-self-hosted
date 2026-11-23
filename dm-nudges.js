@@ -15,12 +15,11 @@ const { getTodayWorkshopMisses } = require('./workshop');
 const { report, reportError } = require('./reporter');
 const { isScheduledToday } = require('./scheduler');
 const { scheduleAtSetting } = require('./runtime-schedule');
+const { appsScriptGet } = require('./apps-script-api');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function api(cohort, params) {
-  const qs = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  const res = await fetch(`${cohort.appsScriptUrl}?key=${encodeURIComponent(cohort.apiKey)}&${qs}`, { redirect: 'follow' });
-  return res.json();
+  return appsScriptGet(cohort, params, { label: 'DM nudge data' });
 }
 
 module.exports = function registerDmNudges(client) {

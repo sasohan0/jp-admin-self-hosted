@@ -23,6 +23,7 @@ const { isOn, setOn } = require('./automations');
 const { getSetting, getNumber, resolveChannel, setSetting } = require('./settings');
 const { localClock, scheduleAtSetting } = require('./runtime-schedule');
 const { buildPeriodPlan, parseGapMinutes, parsePeriodValue } = require('./question-plan');
+const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 
 const COMM = 'communication';
 const TECH_CATS = ['technical', 'brainstorming', 'situational'];
@@ -31,17 +32,10 @@ const planVersion = {}; // guildId -> incrementing generation; safely replaces p
 
 // ---------------- helpers ----------------
 async function api(cohort, params) {
-  const qs = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  const res = await fetch(`${cohort.appsScriptUrl}?key=${encodeURIComponent(cohort.apiKey)}&${qs}`, { redirect: 'follow' });
-  return res.json();
+  return appsScriptGet(cohort, params, { label: 'Question bank' });
 }
 async function post(cohort, body) {
-  const res = await fetch(cohort.appsScriptUrl, {
-    method: 'POST', redirect: 'follow',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(Object.assign({ key: cohort.apiKey }, body)),
-  });
-  return res.json();
+  return appsScriptPost(cohort, body, { label: 'Question bank write' });
 }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;

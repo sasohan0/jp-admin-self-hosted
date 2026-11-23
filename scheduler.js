@@ -27,18 +27,21 @@ const SCHEDULE_KEYS = [
   'attendance', 'outreach', 'jobs', 'questions', 'workshop',
   'specialworkshop',
   'leaderboard', 'weeklyreport', 'rtbr', 'resources', 'dmnudges', 'suggestions',
+  'mockinterviews', 'mockinterviewcatchup',
   'outreachprompt', 'interviewprompt', 'communicationprompt',
   'interviewfollowup',
   'warningreport',
   'contentsync', 'discipline',
+  'progress',
+  'regional', 'regionalreport',
 ];
 const DEFAULT_DAYS = {
-  weeklyreport: [4], rtbr: [4], interviewfollowup: [4],
-  warningreport: [4],
+  weeklyreport: [4], rtbr: [3], mockinterviews: [0, 1, 2, 3], mockinterviewcatchup: [3], interviewfollowup: [4],
+  warningreport: [4], regionalreport: [4],
 };
 const FIXED_WEEKDAY_KEYS = new Set([
-  'weeklyreport', 'rtbr', 'interviewfollowup',
-  'warningreport',
+  'weeklyreport', 'rtbr', 'mockinterviews', 'mockinterviewcatchup', 'interviewfollowup',
+  'warningreport', 'regionalreport',
 ]);
 
 async function getScheduleRaw(cohort, key) {

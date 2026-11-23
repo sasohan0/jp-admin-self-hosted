@@ -12,13 +12,12 @@ const { report } = require('./reporter');
 const { getNumber } = require('./settings');
 const { isScheduledToday } = require('./scheduler');
 const { scheduleAtSetting } = require('./runtime-schedule');
+const { appsScriptGet } = require('./apps-script-api');
 
 const pending = new Map(); // botMsgId -> { cohort, text, expires }
 
 async function api(cohort, params) {
-  const qs = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  const res = await fetch(`${cohort.appsScriptUrl}?key=${encodeURIComponent(cohort.apiKey)}&${qs}`, { redirect: 'follow' });
-  return res.json();
+  return appsScriptGet(cohort, params, { label: 'Activity suggestion data' });
 }
 
 module.exports = function registerSuggest(client) {

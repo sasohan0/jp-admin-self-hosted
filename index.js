@@ -41,6 +41,7 @@ async function initializeReadyFeatures(client) {
     require('./questions')(client);
     require('./jobs')(client);
     require('./weekly-report')(client);
+    require('./mock-interviews')(client);
     require('./workshop')(client);
     require('./rtbr')(client);
     require('./resources')(client);
@@ -73,6 +74,7 @@ function registerClient(client) {
   require('./interview')(client);
   require('./announce')(client);
   require('./onboarding')(client);
+  require('./intake-role-recovery')(client);
   require('./forwarder')(client);
   require('./setup-command')(client);
   require('./self-hosted-setup').registerSelfHostedSetup(client);
@@ -110,6 +112,10 @@ function registerClient(client) {
   require('./inactive-controls')(client);
   require('./student-access')(client);
   require('./mailer')(client);
+  require('./moderation')(client);
+  require('./daily-progress')(client);
+  require('./regional-hubs')(client);
+  require('./inter-hub-contests')(client);
 
   const { registerScheduler } = require('./scheduler');
   registerScheduler(client);
@@ -155,11 +161,11 @@ async function main() {
     client.__jpConfiguredRuntimeStarted = true;
     const { createIntakePortalHandler } = require('./intake-portal');
     setAppHandler(createIntakePortalHandler({
-      onRoleProfileSaved: async (cohort, user, profile) => {
+      onRoleProfileSaved: async (cohort, user) => {
         if (!client.isReady()) throw new Error('Discord is outside its operating window; role repair is pending');
-        const guild = await client.guilds.fetch(cohort.guildId);
-        const member = await guild.members.fetch(user.id);
-        return require('./onboarding').reconcileProfileRoles(cohort, member, profile);
+        const result = await require('./intake-role-recovery')(client).reconcile(cohort, user.id);
+        if (result.pending) throw new Error('Newer intake answers are queued for role synchronization');
+        return result;
       },
     }));
     console.log(`[config] Cohort deployment: ${cohorts.map(cohort => cohort.name).join(', ')}`);

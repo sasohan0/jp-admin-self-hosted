@@ -42,4 +42,40 @@ function forwarderRuntimeStatus({ desiredEnabled, stateLoaded = true, routeReady
   return routeReady ? 'ON' : 'WAITING';
 }
 
-module.exports = { cleanId, forwarderRuntimeStatus, resolveForwarderRoute };
+function roleValues(roles) {
+  return Array.from(roles || [])
+    .map(entry => Array.isArray(entry) ? entry[1] : entry)
+    .filter(role => role?.id && role?.name);
+}
+
+function normalizeForwardRoleName(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[·•|_\-–—]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+function remapRoleMentions(content, sourceRoles, destinationRoles) {
+  const sourceById = new Map(roleValues(sourceRoles).map(role => [String(role.id), role]));
+  const destination = roleValues(destinationRoles);
+
+  return String(content || '').replace(/<@&(\d{17,20})>/g, (_mention, sourceId) => {
+    const source = sourceById.get(sourceId);
+    if (!source) return '@role';
+
+    const exact = destination.filter(role => role.name.toLowerCase() === source.name.toLowerCase());
+    const normalized = exact.length
+      ? exact
+      : destination.filter(role => normalizeForwardRoleName(role.name) === normalizeForwardRoleName(source.name));
+    return normalized.length === 1 ? `<@&${normalized[0].id}>` : `@${source.name}`;
+  });
+}
+
+module.exports = {
+  cleanId,
+  forwarderRuntimeStatus,
+  normalizeForwardRoleName,
+  remapRoleMentions,
+  resolveForwarderRoute,
+};

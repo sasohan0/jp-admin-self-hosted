@@ -2,7 +2,7 @@
 
 const { cohorts } = require('./config');
 const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
-const { controlCohort } = require('./managed-cohorts');
+const { controlCohort, registryBackend } = require('./managed-cohorts');
 const {
   formatSchedule, normalizeSchedule, parseBackendCommand,
 } = require('./backend-schedule');
@@ -30,7 +30,7 @@ function isBackendControlContext(msg) {
 }
 
 async function readBackendSchedule() {
-  const control = backendControlCohort();
+  const control = registryBackend();
   if (!control) throw new Error('COHORT_CONTROL_KEY is required for the global backend schedule');
   const data = await appsScriptGet(control, { action: 'renderUptimeSchedule' }, {
     label: 'Backend uptime schedule read', timeoutMs: 15000,
@@ -39,9 +39,9 @@ async function readBackendSchedule() {
 }
 
 async function writeBackendSchedule(scheduleValue) {
-  const control = backendControlCohort();
+  const control = registryBackend();
   if (!control) throw new Error('COHORT_CONTROL_KEY is required for the global backend schedule');
-  const schedule = normalizeSchedule({ ...scheduleValue, timezone: control.timezone });
+  const schedule = normalizeSchedule({ ...scheduleValue, timezone: backendControlCohort()?.timezone || control.timezone });
   const data = await appsScriptPost(control, {
     action: 'setRenderUptimeSchedule', schedule,
   }, {

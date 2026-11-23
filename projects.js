@@ -7,6 +7,7 @@
 const { cohorts } = require('./config');
 const { getRoster, isExcluded } = require('./roster');
 const { report } = require('./reporter');
+const { appsScriptPost } = require('./apps-script-api');
 
 module.exports = function registerProjects(client) {
   client.on('messageCreate', async (msg) => {
@@ -23,16 +24,11 @@ module.exports = function registerProjects(client) {
       const s = roster.find(r => r.discordId === msg.author.id);
       if (!s || isExcluded(cohort, s)) return;
       const jumpLink = `https://discord.com/channels/${msg.guildId}/${msg.channelId}/${msg.id}`;
-      await fetch(cohort.appsScriptUrl, {
-        method: 'POST', redirect: 'follow',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          key: cohort.apiKey, action: 'saveProject',
-          email: s.email, link: jumpLink,
-          fileUrl: msg.attachments.size ? msg.attachments.first().url : '',
-          summary: msg.content.slice(0, 1500),
-        }),
-      });
+      await appsScriptPost(cohort, {
+        action: 'saveProject', email: s.email, link: jumpLink,
+        fileUrl: msg.attachments.size ? msg.attachments.first().url : '',
+        summary: msg.content.slice(0, 1500),
+      }, { idempotent: true, label: 'Project save' });
       await msg.react('🚀').catch(() => {});
       report(cohort.name, `Project saved: ${s.name}`);
     } catch (err) { console.error('[projects] save failed:', err.message); }

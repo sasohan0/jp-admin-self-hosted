@@ -40,6 +40,8 @@ const STANDARD_CHANNELS = [
   { name: 'emergency', key: 'emergency', lockedPosting: true },
   { name: 'issues', key: 'issues', aliases: ['issue', 'leave-requests', 'leave-request'] },
   { name: 'eliminated-students', key: 'eliminated', aliases: ['eliminated-student', 'inactive-students'], lockedPosting: true },
+  { name: 'terminated-students', key: 'terminated', aliases: ['terminated-student', 'termination-log'], lockedPosting: true },
+  { name: 'daily-progress', key: 'dailyProgress', aliases: ['student-progress', 'progress'], lockedPosting: true },
 ];
 
 function permissionOverwrites(spec, guild, client, cohort) {
@@ -238,6 +240,28 @@ async function ensureStandardChannels(client, cohort, guild) {
   return { created, reused, failed, permissionWarnings: [...permissionWarnings] };
 }
 
+async function ensureStandardChannel(client, cohort, guild, key) {
+  const spec = STANDARD_CHANNELS.find(item => item.key === key);
+  if (!spec) throw new Error(`Unknown standard channel key: ${key}`);
+  const existing = await guild.channels.fetch();
+  let channel = findStandardChannel(existing, spec, cohort);
+  if (!channel) {
+    const resolution = await filterResolvableOverwrites(
+      permissionOverwrites(spec, guild, client, cohort), guild, client);
+    channel = await guild.channels.create({
+      name: spec.name,
+      type: ChannelType.GuildText,
+      permissionOverwrites: resolution.overwrites.length ? resolution.overwrites : undefined,
+      reason: `JP ADMIN required channel: ${spec.name}`,
+    });
+  } else if (spec.private || spec.lockedPosting) {
+    await repairPermissions(channel, spec, guild, client, cohort);
+  }
+  cohort.channels = cohort.channels || {};
+  cohort.channels[key] = channel.id;
+  return channel;
+}
+
 module.exports = function registerSetup(client) {
   client.on('messageCreate', async (msg) => {
     if (msg.author.bot) return;
@@ -377,3 +401,4 @@ module.exports.repairAllStandardPermissions = repairAllStandardPermissions;
 module.exports.removeStandardSupervisorPermissions = removeStandardSupervisorPermissions;
 module.exports.resolveOverwriteTarget = resolveOverwriteTarget;
 module.exports.ensureStandardChannels = ensureStandardChannels;
+module.exports.ensureStandardChannel = ensureStandardChannel;

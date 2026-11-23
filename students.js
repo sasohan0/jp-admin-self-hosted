@@ -8,12 +8,11 @@
 // ============================================================
 const { cohorts } = require('./config');
 const { waLink } = require('./contact');
+const { appsScriptGet } = require('./apps-script-api');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function api(cohort, params) {
-  const qs = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  const res = await fetch(`${cohort.appsScriptUrl}?key=${encodeURIComponent(cohort.apiKey)}&${qs}`, { redirect: 'follow' });
-  return res.json();
+  return appsScriptGet(cohort, params, { label: 'Student directory' });
 }
 
 function isStudentsCommand(content) {

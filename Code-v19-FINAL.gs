@@ -1,11 +1,11 @@
 // ============================================================
-//  JP ADMIN SHEET + BOT API (v60 - verified roster identity)
+//  JP ADMIN SHEET + BOT API (v65 - intake recovery and unified weekly report)
 //  Safe for a copied/bound spreadsheet and multiple newly-created
 //  Forms. Includes persistent response-tab routing, tracker GIDs,
 //  idempotent daily score inputs, and private onboarding state.
 // ============================================================
 
-const VERSION = 'v60';
+const VERSION = 'v65';
 const MAIL_RECIPIENTS_PER_MESSAGE_LIMIT = 50;
 
 const JOB_SNAPSHOT_PREFIX = 'JP_JOBSNAP_';
@@ -15,6 +15,18 @@ const INTAKE_BASE_HEADERS = [
   'Submission ID', 'Submitted At', 'Updated At', 'Admission Status',
   'Admission Detail', 'Cohort', 'Discord ID', 'Discord Username',
   'Discord Display Name',
+];
+
+const DHAKA_AREA_CHOICES = [
+  'Gulshan','Banani','Banani DOHS','Baridhara','Baridhara DOHS','Bashundhara R/A','Kuril','Khilkhet','Nikunja','Uttara','Uttarkhan','Dakshinkhan','Badda','Shahjadpur','Aftabnagar','Rampura','Banasree',
+  'Tejgaon','Mohakhali','Mohakhali DOHS','Agargaon','Sher-e-Bangla Nagar','Karwan Bazar','Panthapath','Farmgate','Green Road','Kalabagan','Sukrabad','Moghbazar','Eskaton','Malibagh','Shantinagar','Kakrail','Bailey Road',
+  'Mirpur','Mirpur DOHS','Pallabi','Shewrapara','Kazipara','Cantonment','Kafrul','Vasantek','Ibrahimpur','Mohammadpur','Adabor','Shyamoli','Kalyanpur','Lalmatia',
+  'Dhanmondi','Hazaribagh','Rayerbazar','Shahbagh','Ramna','Segunbagicha','Motijheel','Dilkusha','Paltan','Bijoynagar','Khilgaon','Goran','Basabo','Mugda','Maniknagar','Jatrabari','Sayedabad','Kazla','Donia','Demra','Matuail',
+  'Old Dhaka','Wari','Narinda','Gandaria','Swamibagh','Tikatuli','Sadarghat','Kotwali','Islampur','Babu Bazar','Lalbagh','Chawkbazar','Sutrapur','Bangshal','Armanitola','Kamrangirchar',
+  'Savar','Ashulia','Dhamrai','Keraniganj','Tongi','Gazipur','Kaliakoir','Narayanganj','Siddhirganj','Other Dhaka'
+];
+const PROJECT_TYPE_CHOICES = [
+  'ERP','CRM','E-Commerce','SaaS','Marketplace','FinTech','EdTech / LMS','HealthTech','HR / Payroll','Inventory / Warehouse','POS / Retail','Accounting / Billing','Logistics / Delivery','Booking / Reservation','Social / Community','Content / CMS','Project / Task Management','Customer Support / Helpdesk','Analytics / BI','IoT / Automation','AI / ML Application','Developer Tools / API Platform','Cybersecurity','Public Sector / GovTech','No production project yet'
 ];
 
 const CONFIG = {
@@ -50,6 +62,10 @@ const CONFIG = {
     leaveRequests: 'Leave_Requests', // student leave requests and supervisor decisions
     appealLogs: 'Appeal_Logs', // bootcamp and Dawn removal appeals
     mailerLog: 'Mailer_Log', // private idempotent attendance/warning email audit
+    mockInterviewScores: 'Mock_Interview_Scores', // private mentor assessment ledger
+    weeklyTop10: 'weekly_Top_10', // one report tab, all weeks
+    weeklyTop10History: 'weekly_top_10_History', // legacy archive; no longer created
+    jobTaskLog: 'Job_Task_Log', // explicit employer task/challenge outcomes
   },
   FORM_OPEN_HOUR: 21,
   FORM_CLOSE_HOUR: 22,
@@ -63,6 +79,33 @@ const CONFIG = {
 
 const ATTENDANCE_HEADERS = [
   'Name', 'Email', 'Phone', 'Experience', 'Job Holder', 'Job Focus', 'Remarks',
+];
+
+// Existing deployments preserve their private CONFIG verbatim. Supply names
+// introduced after v63 without requiring a mentor to rebuild that object.
+if (!CONFIG.SHEETS.mockInterviewScores) CONFIG.SHEETS.mockInterviewScores = 'Mock_Interview_Scores';
+if (!CONFIG.SHEETS.weeklyTop10) CONFIG.SHEETS.weeklyTop10 = 'weekly_Top_10';
+if (!CONFIG.SHEETS.weeklyTop10History) CONFIG.SHEETS.weeklyTop10History = 'weekly_top_10_History';
+if (!CONFIG.SHEETS.jobTaskLog) CONFIG.SHEETS.jobTaskLog = 'Job_Task_Log';
+
+const MOCK_INTERVIEW_HEADERS = [
+  'Guild ID', 'Week Start', 'Week End', 'Assessment ID', 'Interview Date',
+  'Discord ID', 'Email', 'Name', 'Topic', 'Technical /10',
+  'Interpersonal /10', 'English /10', 'Interview Weighted /60',
+  'Detailed Feedback', 'Strengths', 'Weaknesses', 'Question Set ID',
+  'Mentor Discord ID', 'Saved At', 'Published At', 'Public Message ID'
+];
+const WEEKLY_TOP_10_HEADERS = [
+  'Week Start', 'Week End', 'Position', 'Name', 'Email', 'Phone',
+  'Availability', 'Work Mode', 'Total /100', 'Interview /60', 'Activity /40',
+  'Penalty', 'Technical /10', 'Interpersonal /10', 'English /10',
+  'Detailed Feedback', 'Strengths', 'Weaknesses', 'Attendance',
+  'Job Applications', 'Interviews', 'Job Tasks Received', 'Outreach', 'Question Score',
+  'Communication', 'Workshops', 'Previous Position', 'Movement',
+  'Repeated Top 10', 'Discord ID', 'Published At'
+];
+const JOB_TASK_HEADERS = [
+  'Date', 'Email', 'Name', 'Discord ID', 'Count', 'Note', 'Mentor Discord ID', 'Saved At'
 ];
 
 const PROPERTY_KEYS = {
@@ -549,6 +592,9 @@ function ensureOperationalTabs() {
   ensureLeaveRequests();
   ensureAppealLogs();
   ensureMailerLog();
+  ensureTab(CONFIG.SHEETS.mockInterviewScores, MOCK_INTERVIEW_HEADERS);
+  ensureTab(CONFIG.SHEETS.weeklyTop10, WEEKLY_TOP_10_HEADERS);
+  ensureTab(CONFIG.SHEETS.jobTaskLog, JOB_TASK_HEADERS);
   ensureScores();
   ensureQuestionBank();
   ensureTab(CONFIG.SHEETS.resources,
@@ -583,6 +629,9 @@ function resetFreshOperationalTabs(ss) {
   schemas[leaveRequestsName()] = leaveRequestHeaders();
   schemas[appealLogsName()] = appealLogHeaders();
   schemas[mailerLogName()] = mailerLogHeaders();
+  schemas[CONFIG.SHEETS.mockInterviewScores] = MOCK_INTERVIEW_HEADERS;
+  schemas[CONFIG.SHEETS.weeklyTop10] = WEEKLY_TOP_10_HEADERS;
+  schemas[CONFIG.SHEETS.jobTaskLog] = JOB_TASK_HEADERS;
   schemas[CONFIG.SHEETS.scores] =
     ['Date', 'Email', 'Name', 'Category', 'QuestionID', 'Score', 'Cheat',
       'Discord Question Message ID'];
@@ -1248,6 +1297,17 @@ function ensureTab(name, headers) {
     sh = ss.insertSheet(name);
     sh.appendRow(headers);
     sh.setFrozenRows(1);
+  }
+  // Keep one visible interview/referral report. Ledgers remain available via
+  // Unhide and retain their original names, rows, and API compatibility.
+  if ([CONFIG.SHEETS.mockInterviewScores, CONFIG.SHEETS.jobTaskLog,
+      CONFIG.SHEETS.weeklyTop10History].indexOf(name) !== -1) {
+    const report = ss.getSheetByName(CONFIG.SHEETS.weeklyTop10) ||
+      ensureTab(CONFIG.SHEETS.weeklyTop10, WEEKLY_TOP_10_HEADERS);
+    if (report && report.getSheetId() !== sh.getSheetId()) {
+      report.showSheet();
+      sh.hideSheet();
+    }
   }
   return sh;
 }
@@ -2271,7 +2331,7 @@ function getPerformanceReport(start, end, emailFilter, includeHistory, days) {
     students[s.email] = {
       email: s.email, name: s.name, discordId: s.discordId, status: s.status,
       phone: s.phone || '', jobs: 0, jobDays: {}, attendance: 0, leaveDays: {},
-      interviews: 0, interviewHistory: [], outreach: 0, outreachDays: {}, workshops: 0,
+      interviews: 0, interviewHistory: [], jobTasks: 0, outreach: 0, outreachDays: {}, workshops: 0,
       workshopDays: {}, communicationPractices: 0, communicationDays: {},
       questionAnswers: 0, questionScore: 0,
     };
@@ -2352,6 +2412,16 @@ function getPerformanceReport(start, end, emailFilter, includeHistory, days) {
     }
   }
 
+  sh = ss.getSheetByName(CONFIG.SHEETS.jobTaskLog);
+  if (sh) {
+    const data = sh.getDataRange().getValues();
+    for (let i = 1; i < data.length; i++) {
+      const e = entry(data[i][1]);
+      const key = inRange(data[i][0]);
+      if (e && key) e.jobTasks += Math.max(0, Number(data[i][4]) || 0);
+    }
+  }
+
   sh = ss.getSheetByName(CONFIG.SHEETS.outreachDaily);
   if (sh) {
     const data = sh.getDataRange().getValues();
@@ -2402,6 +2472,228 @@ function getPerformanceReport(start, end, emailFilter, includeHistory, days) {
   });
   out.sort(function (a, b) { return a.name.localeCompare(b.name); });
   return { version: VERSION, cohort: CONFIG.COHORT, start: range.start, end: range.end, students: out };
+}
+
+// ============================================================
+//  MOCK INTERVIEWS + WEEKLY TOP 10
+//  Assessments are upserted by cohort/week/assessment ID. Weekly snapshots
+//  replace only the current-week view; a completed older view is archived once.
+// ============================================================
+function validScore10_(value, label) {
+  const number = Number(value);
+  if (!isFinite(number) || number < 0 || number > 10) throw new Error(label + ' must be from 0 to 10');
+  return Math.round(number * 10) / 10;
+}
+
+function mockInterviewRows_(start, end, guildId) {
+  const sheet = ensureTab(CONFIG.SHEETS.mockInterviewScores, MOCK_INTERVIEW_HEADERS);
+  const values = sheet.getDataRange().getValues();
+  const latest = {};
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i];
+    if (guildId && normalizeDiscordId(row[0]) !== normalizeDiscordId(guildId)) continue;
+    if (start && String(row[1]) !== String(start)) continue;
+    if (end && String(row[2]) !== String(end)) continue;
+    const email = normalizeStudentEmail(row[6]);
+    if (!email) continue;
+    latest[email] = {
+      guildId: String(row[0] || ''), weekStart: normalizeSheetDate(row[1]), weekEnd: normalizeSheetDate(row[2]),
+      assessmentId: String(row[3] || ''), date: normalizeSheetDate(row[4]), discordId: normalizeDiscordId(row[5]),
+      email: email, name: String(row[7] || ''), topic: String(row[8] || ''),
+      technical: Number(row[9]), interpersonal: Number(row[10]), english: Number(row[11]),
+      interviewWeighted: Number(row[12]) || 0, feedback: String(row[13] || ''),
+      strengths: String(row[14] || ''), weaknesses: String(row[15] || ''), questionSetId: String(row[16] || ''),
+      mentorId: normalizeDiscordId(row[17]), savedAt: String(row[18] || ''), publishedAt: String(row[19] || ''),
+      publicMessageId: normalizeDiscordId(row[20]),
+    };
+  }
+  return Object.keys(latest).map(function (email) { return latest[email]; });
+}
+
+function saveMockInterviewScore(body) {
+  return withScriptLock(function () {
+    body = body || {};
+    const assessmentId = cleanStudentProfileText(body.assessmentId, 120);
+    const guildId = normalizeDiscordId(body.guildId);
+    const discordId = normalizeDiscordId(body.discordId);
+    const email = normalizeStudentEmail(body.email);
+    const weekStart = String(body.weekStart || '');
+    const weekEnd = String(body.weekEnd || '');
+    if (!assessmentId || !guildId || !discordId || !email ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(weekStart) || !/^\d{4}-\d{2}-\d{2}$/.test(weekEnd)) {
+      throw new Error('Assessment identity, verified student identity, and week dates are required');
+    }
+    const technical = validScore10_(body.technical, 'Technical score');
+    const interpersonal = validScore10_(body.interpersonal, 'Interpersonal score');
+    const english = validScore10_(body.english, 'English score');
+    const weighted = Math.round((technical * 3.5 + interpersonal * 1.5 + english) * 10) / 10;
+    const sheet = ensureTab(CONFIG.SHEETS.mockInterviewScores, MOCK_INTERVIEW_HEADERS);
+    const values = sheet.getDataRange().getValues();
+    let rowNumber = 0;
+    for (let i = 1; i < values.length; i++) {
+      if (normalizeDiscordId(values[i][0]) === guildId && String(values[i][1]) === weekStart &&
+          String(values[i][3]) === assessmentId) { rowNumber = i + 1; break; }
+    }
+    const prior = rowNumber ? values[rowNumber - 1] : [];
+    // Once public feedback is posted, a delayed duplicate modal submission must
+    // not silently change the private score while leaving the public result
+    // stale. Corrections require an explicit future correction workflow.
+    if (rowNumber && (prior[19] || prior[20])) {
+      return { ok: true, assessmentId: assessmentId, row: rowNumber,
+        interviewWeighted: Number(prior[12]) || 0, alreadyPublished: true };
+    }
+    const row = [
+      "'" + guildId, weekStart, weekEnd, assessmentId, String(body.date || todayStr()),
+      "'" + discordId, email, cleanStudentProfileText(body.name, 160), cleanStudentProfileText(body.topic, 80),
+      technical, interpersonal, english, weighted, cleanStudentProfileText(body.feedback, 1500),
+      cleanStudentProfileText(body.strengths, 600), cleanStudentProfileText(body.weaknesses, 600),
+      cleanStudentProfileText(body.questionSetId, 120), "'" + normalizeDiscordId(body.mentorId),
+      new Date().toISOString(), prior[19] || '', prior[20] || ''
+    ];
+    if (rowNumber) sheet.getRange(rowNumber, 1, 1, row.length).setValues([row]);
+    else { sheet.appendRow(row); rowNumber = sheet.getLastRow(); }
+    return { ok: true, assessmentId: assessmentId, row: rowNumber, interviewWeighted: weighted,
+      alreadyPublished: Boolean(prior[19] || prior[20]) };
+  });
+}
+
+function saveJobTaskOutcome(body) {
+  return withScriptLock(function () {
+    body = body || {};
+    const date = String(body.date || todayStr());
+    const email = normalizeStudentEmail(body.email);
+    const discordId = normalizeDiscordId(body.discordId);
+    const count = Number(body.count);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !email || !discordId ||
+        !isFinite(count) || count < 0 || count > 20 || Math.floor(count) !== count) {
+      throw new Error('Valid date, verified student, and job-task count from 0 to 20 are required');
+    }
+    const sheet = ensureTab(CONFIG.SHEETS.jobTaskLog, JOB_TASK_HEADERS);
+    const values = sheet.getDataRange().getValues();
+    let rowNumber = 0;
+    for (let i = 1; i < values.length; i++) {
+      if (normalizeSheetDate(values[i][0]) === date && normalizeStudentEmail(values[i][1]) === email) {
+        rowNumber = i + 1; break;
+      }
+    }
+    const row = [date, email, cleanStudentProfileText(body.name, 160), "'" + discordId, count,
+      cleanStudentProfileText(body.note, 600), "'" + normalizeDiscordId(body.mentorId), new Date().toISOString()];
+    if (rowNumber) sheet.getRange(rowNumber, 1, 1, row.length).setValues([row]);
+    else { sheet.appendRow(row); rowNumber = sheet.getLastRow(); }
+    return { ok: true, row: rowNumber, count: count };
+  });
+}
+
+function markMockInterviewPublished(body) {
+  return withScriptLock(function () {
+    const assessmentId = cleanStudentProfileText(body && body.assessmentId, 120);
+    const guildId = normalizeDiscordId(body && body.guildId);
+    const messageId = normalizeDiscordId(body && body.publicMessageId);
+    if (!assessmentId || !guildId || !messageId) throw new Error('Assessment, guild, and public message IDs are required');
+    const sheet = ensureTab(CONFIG.SHEETS.mockInterviewScores, MOCK_INTERVIEW_HEADERS);
+    const values = sheet.getDataRange().getValues();
+    for (let i = 1; i < values.length; i++) {
+      if (normalizeDiscordId(values[i][0]) !== guildId || String(values[i][3]) !== assessmentId) continue;
+      if (!values[i][19]) sheet.getRange(i + 1, 20).setValue(new Date().toISOString());
+      if (!values[i][20]) sheet.getRange(i + 1, 21).setValue("'" + messageId);
+      return { ok: true, assessmentId: assessmentId };
+    }
+    throw new Error('Assessment was not found');
+  });
+}
+
+function getWeeklyTopInput(start, end, guildId) {
+  const report = getPerformanceReport(start, end, '', false, 7);
+  const scores = mockInterviewRows_(report.start, '', guildId);
+  const byEmail = {};
+  scores.forEach(function (score) { byEmail[score.email] = score; });
+  report.students.forEach(function (student) {
+    const score = byEmail[student.email];
+    if (score) Object.keys(score).forEach(function (key) { student[key] = score[key]; });
+    const profile = onboardingProfileDefaults(guildId, student.discordId);
+    student.availability = profile.availability || '';
+    student.workMode = profile.workMode || '';
+    student.mockInterviewComplete = Boolean(score);
+  });
+  report.assessed = scores.length;
+  report.unassessed = report.students.filter(function (student) { return !student.mockInterviewComplete; }).map(function (student) {
+    return { discordId: student.discordId, name: student.name };
+  });
+  return report;
+}
+
+function weeklyTopRow_(student, weekStart, weekEnd, previousPosition) {
+  const rank = Number(student.rank) || 0;
+  const previous = Number(previousPosition) || 0;
+  const movement = previous ? (previous > rank ? '▲ ' + (previous - rank) : previous < rank ? '▼ ' + (rank - previous) : '— 0') : 'NEW';
+  return [
+    weekStart, weekEnd, rank, String(student.name || ''), normalizeStudentEmail(student.email), String(student.phone || ''),
+    String(student.availability || ''), String(student.workMode || ''), Number(student.total) || 0,
+    Number(student.interview) || 0, Number(student.activity) || 0, Number(student.penalty) || 0,
+    Number(student.technical) || 0, Number(student.interpersonal) || 0, Number(student.english) || 0,
+    String(student.feedback || '').slice(0, 1500), String(student.strengths || '').slice(0, 600),
+    String(student.weaknesses || '').slice(0, 600), Number(student.attendance) || 0, Number(student.jobs) || 0,
+    Number(student.interviews) || 0, Number(student.jobTasks) || 0, Number(student.outreach) || 0, Number(student.questionScore) || 0,
+    Number(student.communicationPractices) || 0, Number(student.workshops) || 0,
+    previous || '', movement, previous ? 'YES' : 'NO', "'" + normalizeDiscordId(student.discordId), new Date().toISOString()
+  ];
+}
+
+function mergeWeeklyTopRows_(existing, legacy, students, weekStart, weekEnd) {
+  const byKey = {};
+  // Existing unified rows win over legacy archive duplicates.
+  (legacy || []).concat(existing || []).forEach(function (row) {
+    const week = normalizeSheetDate(row[0]);
+    const identity = normalizeDiscordId(row[29]) || normalizeStudentEmail(row[4]);
+    if (!week || !identity) throw new Error('Weekly report contains an invalid identity/date; repair it before publishing');
+    const saved = row.slice(0, WEEKLY_TOP_10_HEADERS.length);
+    while (saved.length < WEEKLY_TOP_10_HEADERS.length) saved.push('');
+    byKey[week + '|' + identity] = saved;
+  });
+  const retained = Object.keys(byKey).map(function (key) { return byKey[key]; });
+  const previousWeeks = retained.map(function (row) { return normalizeSheetDate(row[0]); })
+    .filter(function (week) { return week < weekStart; }).sort();
+  const previousWeek = previousWeeks.length ? previousWeeks[previousWeeks.length - 1] : '';
+  const previousByEmail = {};
+  retained.forEach(function (row) {
+    if (normalizeSheetDate(row[0]) === previousWeek) previousByEmail[normalizeStudentEmail(row[4])] = Number(row[2]) || 0;
+  });
+  const currentRows = students.map(function (student) {
+    return weeklyTopRow_(student, weekStart, weekEnd, previousByEmail[normalizeStudentEmail(student.email)]);
+  });
+  const rows = retained.filter(function (row) { return normalizeSheetDate(row[0]) !== weekStart; }).concat(currentRows);
+  rows.sort(function (a, b) { return normalizeSheetDate(b[0]).localeCompare(normalizeSheetDate(a[0])) || Number(a[2]) - Number(b[2]); });
+  return { rows: rows, current: currentRows };
+}
+
+function saveWeeklyTop10(body) {
+  return withScriptLock(function () {
+    body = body || {};
+    const weekStart = String(body.weekStart || '');
+    const weekEnd = String(body.weekEnd || '');
+    const students = Array.isArray(body.students) ? body.students.slice(0, 25) : [];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart) || !/^\d{4}-\d{2}-\d{2}$/.test(weekEnd)) throw new Error('Valid week dates are required');
+    if (!students.length) throw new Error('At least one ranked student is required');
+    const current = ensureTab(CONFIG.SHEETS.weeklyTop10, WEEKLY_TOP_10_HEADERS);
+    // Complete both reads before any write. No per-week or archive tab creation.
+    const history = getSpreadsheet().getSheetByName(CONFIG.SHEETS.weeklyTop10History);
+    const merged = mergeWeeklyTopRows_(current.getDataRange().getValues().slice(1),
+      history ? history.getDataRange().getValues().slice(1) : [], students, weekStart, weekEnd);
+    const rows = merged.rows;
+    const previousCount = Math.max(0, current.getLastRow() - 1);
+    ensureSheetSize(current, rows.length + 1, WEEKLY_TOP_10_HEADERS.length);
+    current.getRange(2, 1, rows.length, WEEKLY_TOP_10_HEADERS.length).setValues(rows);
+    if (previousCount > rows.length) current.getRange(rows.length + 2, 1, previousCount - rows.length, WEEKLY_TOP_10_HEADERS.length).clearContent();
+    const colors = rows.map(function (row) { return Array(WEEKLY_TOP_10_HEADERS.length).fill(row[28] === 'YES' ? '#d9ead3' : '#ffffff'); });
+    current.getRange(2, 1, rows.length, WEEKLY_TOP_10_HEADERS.length).setBackgrounds(colors);
+    current.setFrozenRows(1);
+    current.showSheet();
+    [history, getSpreadsheet().getSheetByName(CONFIG.SHEETS.mockInterviewScores),
+      getSpreadsheet().getSheetByName(CONFIG.SHEETS.jobTaskLog)].filter(Boolean).forEach(function (sheet) { sheet.hideSheet(); });
+    return { ok: true, saved: merged.current.length, students: merged.current.map(function (row) {
+      return { email: row[4], rank: row[2], previousPosition: row[26], movement: row[27], repeated: row[28] === 'YES' };
+    }) };
+  });
 }
 
 // ============================================================
@@ -3120,14 +3412,14 @@ var DEFAULT_ENROLLMENT = [
   { key: 'enrollmentEmail', title: 'Email (যে ইমেইল দিয়ে কোর্সে এনরোল করেছেন)', type: 'email', required: true, help: 'Please use the same email as your course enrollment. এই ইমেইল দিয়েই আপনার Discord ও attendance record মিলানো হবে।' },
   { key: 'phone', title: 'WhatsApp Number (আপনার WhatsApp নম্বর)', type: 'text', required: true, help: 'Include country code when possible, for example +8801XXXXXXXXX.' },
   { key: 'region', title: 'Current Region (Division) — আপনি বর্তমানে কোন বিভাগ বা দেশে আছেন?', type: 'choice', required: true, choices: ['Dhaka','Chattogram','Rajshahi','Khulna','Barishal','Sylhet','Rangpur','Mymensingh','Abroad'], other: true },
-  { key: 'subregion', title: 'Current Dhaka Area — আপনি ঢাকার কোন এলাকায় থাকেন?', type: 'choice', required: false, choices: ['Mirpur','Mohammadpur','Gazipur','Savar','Uttara','Khilgaon','Banasree','Rampura','Jatrabari','Dhanmondi','Gulshan','Banani','Motijheel','Old Dhaka','Other Dhaka'], help: 'Answer only when Dhaka is selected. The web intake makes this conditional and required for Dhaka.' },
+  { key: 'subregion', title: 'Current Dhaka Area — আপনি ঢাকার কোন এলাকায় থাকেন?', type: 'choice', required: false, choices: DHAKA_AREA_CHOICES, help: 'Answer only when Dhaka is selected. The web intake makes this conditional and required for Dhaka.' },
   { key: 'genderPreference', title: 'Gender (kept private; never shown as a Discord role)', type: 'choice', required: true, choices: ['Female','Male','Prefer not to say'] },
-  { key: 'studyStage', title: 'Current study stage', type: 'choice', required: true, choices: ['Graduated / not currently studying','University final year','University 1st–3rd year','College / HSC / board exams','School','Other'] },
+  { key: 'studyStage', title: 'Detailed current study status', type: 'choice', required: true, choices: ['Graduated / Not Currently Studying',"Master's Student",'University 4th / Final Year','University 3rd Year','University 2nd Year','University 1st Year','Diploma 7th–8th Semester / Final','Diploma 5th–6th Semester','Diploma 3rd–4th Semester','Diploma 1st–2nd Semester','HSC 2nd Year / Board Candidate','HSC 1st Year','SSC / School Student','Other Study Status'], help: 'This creates a visible Study Status role. Choose the exact current year or semester.' },
   { key: 'availability', title: 'Current job-search availability', type: 'choice', required: true, choices: ['Full-time job ready now','Searching, but limited availability','Not job searching — study first'] },
   { key: 'jobFocus', title: 'Job Focus / Job preference (আপনার জব প্রেফারেন্স)', type: 'choice', required: true, choices: ['Remote','Onsite','Hybrid (Remote বা Onsite—দুইটিতেই আগ্রহী)'] },
   { key: 'onsiteAreas', title: 'অনসাইটে জব করতে ইচ্ছুক হলে কোন এরিয়াতে করবেন?', type: 'paragraph', help: 'Example: Dhaka, Chattogram, Sylhet. Remote-only হলে N/A লিখুন।' },
   { key: 'remoteReason', title: 'যদি Remote job focused হন, তার কারণ বিস্তারিত লিখুন। Onsite/Hybrid হলে N/A লিখুন।', type: 'paragraph', required: true },
-  { key: 'education', title: 'আপনার বর্তমান শিক্ষাগত ব্যাকগ্রাউন্ড', type: 'choice', required: true, choices: ['CSE — Student','CSE — Graduate','Non-CSE — Student','Non-CSE — Graduate','HSC','Diploma'], other: true },
+  { key: 'education', title: 'আপনার বর্তমান শিক্ষাগত ব্যাকগ্রাউন্ড', type: 'choice', required: true, choices: ['CSE Graduate','CSE Undergraduate','Non-Tech Graduate','Non-Tech Undergraduate','SSC','HSC','Diploma CST','Diploma Non-Tech','Other'], other: true, help: 'Your selected category creates a visible Education role. Select Other if none matches.' },
   { key: 'englishCommunication', title: 'আপনার English communication skill-এ নিজেকে কত দিবেন?', type: 'scale', required: true, min: 1, max: 5, lowLabel: 'Basic', highLabel: 'Expert' },
   { key: 'experience', title: 'Experience (আপনার experience level)', type: 'choice', required: true, choices: ['Fresher','Experienced'] },
   { key: 'jobHolder', title: 'Currently Job Holder? (আপনি কি বর্তমানে কোনো চাকরি করছেন?)', type: 'choice', required: true, choices: ['Yes','No'] },
@@ -3140,6 +3432,7 @@ var DEFAULT_ENROLLMENT = [
   { key: 'portfolio', title: 'আপনার Portfolio link', type: 'text', help: 'Portfolio না থাকলে N/A লিখতে পারেন।' },
   { key: 'bestProject', title: 'Best project link (আপনার সেরা project)', type: 'text', required: true },
   { key: 'technologies', title: 'আপনার সত্যিকারের production-ready skills নির্বাচন করুন (একাধিক নির্বাচন করা যাবে)', type: 'checkbox', required: true, choices: ['Laravel','Shopify','React Native','WordPress / Elementor','UI / UX','Flutter','PostgreSQL','Prisma','Django','Python','C++','Linux','DevOps','n8n','AI Engineering','AI Agents','Machine Learning','Data Science','Data Analytics','Networking','JavaScript','TypeScript','React.js','Node.js','Still learning / no production-ready skill yet'], other: true, help: 'Only select skills you can genuinely demonstrate. Do not claim a skill you have not learned.' },
+  { key: 'projectTypes', title: 'আপনি কোন ধরনের real-world project তৈরি করেছেন? (একাধিক নির্বাচন করা যাবে)', type: 'checkbox', required: true, choices: PROJECT_TYPE_CHOICES, other: true, help: 'Select every project domain you can demonstrate. Choose No production project yet instead of exaggerating.' },
   { key: 'positions', title: 'আপনি কোন কোন position-এ apply করতে চান?', type: 'checkbox', required: true, choices: ['Full Stack Developer','Frontend Developer','Backend Developer','Software Engineer'], other: true },
   { key: 'freeTimeSlots', title: 'দিনের কোন সময়ে আপনি minimum ১ ঘণ্টা free থাকেন?', type: 'checkbox', required: true, choices: ['সকাল ১১:০০ — ১:০০','দুপুর ৩:৩০ — ৫:০০','সন্ধ্যা ৭:০০ — ৯:০০'], other: true },
   { key: 'jobSeriousness', title: 'আপনার কি সত্যিই job দরকার এবং এই bootcamp নিয়ে serious?', type: 'choice', required: true, choices: ['হ্যাঁ—আমি নিয়মিত সময় দিতে ও task করতে প্রস্তুত','এখন খুব জরুরি নয়, তবে নিয়মিত continue করতে চাই','এখন job focus করতে পারব না / continue করতে চাই না'] },
@@ -3907,7 +4200,10 @@ function upsertActiveIdentityRows(sheetName, activeEntries, minimumHeaders) {
     const rows = additions.map(function (identity) {
       return identity.concat(new Array(Math.max(0, width - 3)).fill(''));
     });
-    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, width).setValues(rows);
+    // New rows can inherit a preceding inactive row's fill in Google Sheets.
+    // Initialize only additions; existing deliberate status fills stay intact.
+    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, width)
+      .setValues(rows).setBackground('#ffffff');
   }
   return { updated: activeEntries.length - additions.length, added: additions.length };
 }
@@ -4663,6 +4959,7 @@ function appendToBotMap(email, name, username, discordId, phone, source) {
     email, name, username || '', discordId ? "'" + discordId : '',
     '', '', '', phone || '', source || 'Manual supervisor link', phone ? '' : 'Missing phone/contact data',
   ]);
+  map.getRange(map.getLastRow(), 1, 1, BOT_MAP_HEADERS.length).setBackground('#ffffff');
   return 'added';
 }
 
@@ -4879,19 +5176,52 @@ function updateRosterReviewVerification(discordId, record, username, displayName
     .setBackground('#d9ead3');
 }
 
+function readOnboardingRecord_(key, allProperties) {
+  const props = allProperties || PropertiesService.getScriptProperties().getProperties();
+  // An explicit reset is a tombstone, not permission to resurrect raw intake.
+  if (Object.prototype.hasOwnProperty.call(props, 'ST_' + key) && props['ST_' + key] === '') return {};
+  function parse(value) {
+    try { const record = JSON.parse(value || '{}'); return record && typeof record === 'object' && !Array.isArray(record) ? record : {}; }
+    catch (error) { return {}; }
+  }
+  const legacy = parse(props[key]);
+  const canonical = parse(props['ST_' + key]);
+  const legacyNewer = String(legacy.updatedAt || '') > String(canonical.updatedAt || '');
+  return legacyNewer ? Object.assign({}, canonical, legacy) : Object.assign({}, legacy, canonical);
+}
+
+function readStateValue_(key) {
+  const props = PropertiesService.getScriptProperties();
+  if (!/^ob_\d+_user_\d+$/.test(key)) return props.getProperty('ST_' + key) || '';
+  const record = readOnboardingRecord_(key);
+  return Object.keys(record).length ? JSON.stringify(record) : '';
+}
+
+function readStatePrefix_(prefix) {
+  const all = PropertiesService.getScriptProperties().getProperties();
+  const out = {};
+  Object.keys(all).forEach(function (storedKey) {
+    if (storedKey.indexOf('ST_' + prefix) === 0) out[storedKey.slice(3)] = all[storedKey];
+    // Legacy intake wrote raw ob_* while the bot used ST_ob_*. Include both
+    // only within the requested namespace; never expose unrelated properties.
+    const key = storedKey.indexOf('ST_') === 0 ? storedKey.slice(3) : storedKey;
+    if (key.indexOf(prefix) === 0 && /^ob_\d+_user_\d+$/.test(key)) {
+      out[key] = JSON.stringify(readOnboardingRecord_(key, all));
+    }
+  });
+  return out;
+}
+
 function onboardingProfileDefaults(guildId, discordId) {
   guildId = normalizeDiscordId(guildId);
   discordId = normalizeDiscordId(discordId);
   if (!guildId || !discordId) return {};
   const key = 'ob_' + guildId + '_user_' + discordId;
-  let record = {};
-  try {
-    record = JSON.parse(PropertiesService.getScriptProperties().getProperty(key) || '{}');
-  } catch (e) {
-    record = {};
-  }
+  const record = readOnboardingRecord_(key);
   return {
     region: cleanStudentProfileText(record.division, 100),
+    availability: cleanStudentProfileText(record.availability, 100),
+    workMode: cleanStudentProfileText(record.jobFocus, 100),
   };
 }
 
@@ -5094,8 +5424,10 @@ function getIntakeRoleProfiles(discordIds) {
     studystage: 'studyStage',
     availability: 'availability',
     jobfocus: 'jobFocus',
+    education: 'education',
     englishcommunication: 'englishCommunication',
     technologies: 'technologies',
+    projecttypes: 'projectTypes',
   };
   const latest = {};
   for (let rowIndex = 1; rowIndex < values.length; rowIndex++) {
@@ -5125,9 +5457,16 @@ function saveOnboardingFromIntake(guildId, discordId, input) {
   const allowedGender = ['female', 'male', 'private'];
   const allowedDivision = ['Barishal', 'Chattogram', 'Dhaka', 'Khulna', 'Mymensingh', 'Rajshahi', 'Rangpur', 'Sylhet', 'Abroad', 'Other'];
   const allowedAvailability = ['full_time', 'limited', 'study'];
-  const allowedStudy = ['graduated', 'university_final', 'university_early', 'college', 'school', 'other'];
+  const allowedStudy = ['graduated', 'university_final', 'university_early', 'college', 'school', 'other',
+    'Graduated / Not Currently Studying', "Master's Student", 'University 4th / Final Year',
+    'University 3rd Year', 'University 2nd Year', 'University 1st Year',
+    'Diploma 7th–8th Semester / Final', 'Diploma 5th–6th Semester',
+    'Diploma 3rd–4th Semester', 'Diploma 1st–2nd Semester',
+    'HSC 2nd Year / Board Candidate', 'HSC 1st Year', 'SSC / School Student',
+    'Other Study Status'];
   const allowedJobFocus = ['remote', 'onsite', 'hybrid'];
   const allowedEnglish = ['basic', 'advanced', 'expert'];
+  const allowedEducation = ['CSE Graduate', 'CSE Undergraduate', 'Non-Tech Graduate', 'Non-Tech Undergraduate', 'SSC', 'HSC', 'Diploma CST', 'Diploma Non-Tech', 'Other'];
   const gender = String(input.gender || '');
   const division = String(input.division || '');
   const availability = String(input.availability || '');
@@ -5135,22 +5474,27 @@ function saveOnboardingFromIntake(guildId, discordId, input) {
   const subregion = cleanStudentProfileText(input.subregion, 100);
   const jobFocus = String(input.jobFocus || '');
   const englishLevel = String(input.englishLevel || '');
+  const education = String(input.education || '');
   const skills = Array.isArray(input.skills)
     ? input.skills.map(function (skill) {
       return cleanStudentProfileText(skill, 80);
     }).filter(Boolean).slice(0, 25)
     : [];
+  const projectTypes = Array.isArray(input.projectTypes)
+    ? input.projectTypes.map(function (projectType) {
+      return cleanStudentProfileText(projectType, 80);
+    }).filter(Boolean).slice(0, 25)
+    : [];
   if (allowedGender.indexOf(gender) === -1 && allowedDivision.indexOf(division) === -1 &&
       allowedAvailability.indexOf(availability) === -1 && allowedStudy.indexOf(studyStage) === -1 &&
       allowedJobFocus.indexOf(jobFocus) === -1 && allowedEnglish.indexOf(englishLevel) === -1 &&
-      !skills.length) {
+      allowedEducation.indexOf(education) === -1 &&
+      !skills.length && !projectTypes.length) {
     return false;
   }
   const key = 'ob_' + guildId + '_user_' + discordId;
   const props = PropertiesService.getScriptProperties();
-  let record = {};
-  try { record = JSON.parse(props.getProperty(key) || '{}'); }
-  catch (e) { record = {}; }
+  const record = readOnboardingRecord_(key);
   record.userId = discordId;
   // A new authenticated intake submission updates mutable role-profile answers
   // instead of leaving stale values from an earlier submission.
@@ -5163,11 +5507,17 @@ function saveOnboardingFromIntake(guildId, discordId, input) {
   if (allowedStudy.indexOf(studyStage) !== -1) record.studyStage = studyStage;
   if (allowedJobFocus.indexOf(jobFocus) !== -1) record.jobFocus = jobFocus;
   if (allowedEnglish.indexOf(englishLevel) !== -1) record.englishLevel = englishLevel;
+  if (allowedEducation.indexOf(education) !== -1) record.education = education;
   if (skills.length) record.skills = skills;
+  if (projectTypes.length) record.projectTypes = projectTypes;
+  // Durable outbox: the bot clears this only after both profile and status
+  // roles are verified. Offline admissions and transient failures survive restart.
+  record.roleSyncPending = true;
   record.updatedAt = new Date().toISOString();
-  props.setProperty(key, JSON.stringify(record));
+  props.setProperty('ST_' + key, JSON.stringify(record));
   return Boolean(record.gender || record.division || record.availability || record.studyStage ||
-    record.jobFocus || record.englishLevel || (record.skills && record.skills.length));
+    record.jobFocus || record.englishLevel || record.education ||
+    (record.skills && record.skills.length) || (record.projectTypes && record.projectTypes.length));
 }
 
 function submitStudentProfile(body) {
@@ -7100,18 +7450,22 @@ function doGetInner(e) {
       e.parameter.start || '', e.parameter.end || '', e.parameter.email || '',
       String(e.parameter.includeHistory || '') === '1', Number(e.parameter.days) || 7));
   }
+  if (e.parameter.action === 'mockinterviewscores') {
+    return json({ scores: mockInterviewRows_(
+      e.parameter.start || '', e.parameter.end || '', e.parameter.guildId || '') });
+  }
+  if (e.parameter.action === 'weeklytopinput') {
+    return json(getWeeklyTopInput(
+      e.parameter.start || '', e.parameter.end || '', e.parameter.guildId || ''));
+  }
   if (e.parameter.action === 'rtbr') {
     return json(computeRtbr(Number(e.parameter.days) || 7, e.parameter.jobTarget));
   }
   if (e.parameter.action === 'getstates') {
-    const prefix = 'ST_' + String(e.parameter.prefix || '');
-    const all = PropertiesService.getScriptProperties().getProperties();
-    const out = {};
-    for (const k in all) if (k.indexOf(prefix) === 0) out[k.slice(3)] = all[k];
-    return json({ states: out });
+    return json({ states: readStatePrefix_(String(e.parameter.prefix || '')) });
   }
   if (e.parameter.action === 'getstate') {
-    return json({ value: PropertiesService.getScriptProperties().getProperty('ST_' + e.parameter.k) || '' });
+    return json({ value: readStateValue_(String(e.parameter.k || '')) });
   }
   if (e.parameter.action === 'nextresource') {
     return json(nextResource());
@@ -7151,7 +7505,10 @@ function doGetInner(e) {
     return json({ schedule: getRenderUptimeSchedule_() });
   }
   if (e.parameter.action === 'openform') { openForm(); return json(getFormStatus()); }
-  if (e.parameter.action === 'closeform') { closeForm(); return json(getFormStatus()); }
+  if (e.parameter.action === 'closeform') {
+    const closeResult = closeForm();
+    return json(Object.assign(getFormStatus(), closeResult));
+  }
   return json({ error: 'unknown action' });
 }
 
@@ -7193,6 +7550,18 @@ function doPostInner(e) {
   }
   if (body.action === 'saveProject') {
     return json(saveProject(body));
+  }
+  if (body.action === 'saveMockInterviewScore') {
+    return json(saveMockInterviewScore(body));
+  }
+  if (body.action === 'saveJobTaskOutcome') {
+    return json(saveJobTaskOutcome(body));
+  }
+  if (body.action === 'markMockInterviewPublished') {
+    return json(markMockInterviewPublished(body));
+  }
+  if (body.action === 'saveWeeklyTop10') {
+    return json(saveWeeklyTop10(body));
   }
   if (body.action === 'fillLocations') {
     return json(fillLocations(body.tab, body.column));
@@ -7812,36 +8181,10 @@ function getTodayAttendance(guildId) {
   const moodCount = analysis.moodCount;
   const interviews = analysis.interviews;
 
-  // The immutable Google Form Timestamp is authoritative; the editable date
-  // answer is already ignored/corrected above. A corrupt Timestamp is the one
-  // date condition that must stop because its calendar day cannot be proven.
-  if (analysis.invalidDateRows.length) {
-    return {
-      cohort: CONFIG.COHORT,
-      date: today,
-      blocked: true,
-      blockReason: 'invalid-timestamps',
-      present: [],
-      leave: [],
-      absent: [],
-      presentCount: 0,
-      leaveCount: 0,
-      absentCount: 0,
-      avgMood: null,
-      interviewsToday: [],
-      identityIssues: analysis.identityIssues,
-      invalidDateRows: analysis.invalidDateRows,
-      correctedDateRows: analysis.correctedDateRows,
-      duplicateSubmissionRows: analysis.duplicateSubmissionRows,
-      interviewConflictRows: analysis.interviewConflictRows,
-      responseRows: analysis.responseRows,
-      matchedResponses: analysis.matchedResponses,
-    };
-  }
-
-  // Unmatched/ambiguous identities never count as present, but one wrong email
-  // must not deny service to the complete cohort. The student remains absent
-  // unless another valid response or an existing manual P/L mark exists.
+  // Unmatched identities and corrupt immutable Timestamps never count as
+  // present, but one bad row must not deny service to the complete cohort.
+  // The affected row remains visible in the private audit and is omitted from
+  // classification unless another valid response or manual P/L mark exists.
   syncAttendanceMatrix(today, presentSet, roster);
   const absenceFlags = refreshAttendanceAbsenceFlags();
   const history = getRecentHistory(today);
@@ -8050,8 +8393,18 @@ function closeForm() {
   const id = attendanceFormId();
   if (!id) throw new Error('No attendance form is active; run !createforms or !forms link <edit URL>');
   const form = FormApp.openById(id);
-  form.setCustomClosedFormMessage('⚠️ Attendance Closed. Watch the Discord for the next window.');
-  form.setAcceptingResponses(false);
+  if (form.isAcceptingResponses()) form.setAcceptingResponses(false);
+  if (form.isAcceptingResponses()) throw new Error('Attendance form still reports open after close');
+  let messageUpdated = true;
+  let warning = '';
+  try {
+    form.setCustomClosedFormMessage('⚠️ Attendance Closed. Watch the Discord for the next window.');
+  } catch (err) {
+    messageUpdated = false;
+    warning = 'Form closed, but Google did not update the optional closed-screen message';
+    console.warn(warning + ': ' + String(err && err.message || err));
+  }
+  return { closed: true, messageUpdated: messageUpdated, warning: warning };
 }
 
 function todayStr() {

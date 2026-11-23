@@ -14,6 +14,7 @@ const {
   TextInputStyle,
 } = require('discord.js');
 const { cohorts } = require('./config');
+const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 const { clearCache, getRoster, syncMembers } = require('./roster');
 const { fetchGuildMembers } = require('./discord-members');
 const { chunkLines } = require('./message-chunks');
@@ -88,43 +89,15 @@ function hasLegacyVerificationButton(message) {
 }
 
 async function backendGet(cohort, action, params = {}) {
-  const url = new URL(cohort.appsScriptUrl);
-  url.searchParams.set('action', action);
-  url.searchParams.set('guildId', cohort.guildId);
-  url.searchParams.set('key', cohort.apiKey);
-  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
-  const response = await fetch(url, { redirect: 'follow' });
-  const text = await response.text();
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    throw new Error(`Apps Script returned non-JSON (HTTP ${response.status})`);
-  }
-  if (!response.ok || data.error) {
-    throw new Error(data.error || `Apps Script HTTP ${response.status}`);
-  }
-  return data;
+  return appsScriptGet(cohort, { action, guildId: cohort.guildId, ...params }, {
+    label: 'Private profile data',
+  });
 }
 
 async function backendPost(cohort, body) {
-  const response = await fetch(cohort.appsScriptUrl, {
-    method: 'POST',
-    redirect: 'follow',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(Object.assign({ key: cohort.apiKey }, body)),
+  return appsScriptPost(cohort, body, {
+    idempotent: true, label: 'Private profile write', timeoutMs: 180000,
   });
-  const text = await response.text();
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    throw new Error(`Apps Script returned non-JSON (HTTP ${response.status})`);
-  }
-  if (!response.ok || data.error) {
-    throw new Error(data.error || `Apps Script HTTP ${response.status}`);
-  }
-  return data;
 }
 
 function dashboardPayload(cohort, result) {

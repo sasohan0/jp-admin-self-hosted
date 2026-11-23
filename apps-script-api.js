@@ -11,8 +11,11 @@ const DEFAULT_TIMEOUT_MS = 60000;
 const DEFAULT_MUTATION_TIMEOUT_MS = 180000;
 const DEFAULT_RETRY_ATTEMPTS = 5;
 const RETRY_DELAYS_MS = [750, 2000, 5000, 10000];
+const RECENT_AUTH_RETRY_DELAYS_MS = [2000, 5000, 15000, 30000];
+const RECENT_AUTH_WINDOW_MS = 10 * 60 * 1000;
 const REMOTE_COMPLETION_GRACE_MS = 15000;
 const cohortMutationChains = new Map();
+let recentAuthorizationSuccess = new WeakMap();
 
 // Apps Script returns many execution failures as HTTP 200 JSON. Retry only
 // failures that are known to be temporary, and only on reads/idempotent writes.
@@ -24,6 +27,7 @@ const TRANSIENT_APPLICATION_ERROR_PATTERNS = [
   /service (?:is )?temporarily unavailable/i,
   /internal error/i,
   /try again later/i,
+  /invalid data updating form/i,
 ];
 
 // These legacy GET actions change Apps Script/Sheet state. Keep them in the
@@ -66,6 +70,9 @@ function isTransientApplicationError(message) {
 }
 
 function retryDelayFor(error, attempt) {
+  if (error?.authorizationAfterRecentSuccess) {
+    return RECENT_AUTH_RETRY_DELAYS_MS[Math.min(attempt - 1, RECENT_AUTH_RETRY_DELAYS_MS.length - 1)];
+  }
   const normal = RETRY_DELAYS_MS[Math.min(attempt - 1, RETRY_DELAYS_MS.length - 1)];
   const name = String(error?.name || '');
   const remoteMayStillBeRunning = name === 'AbortError' || name === 'TimeoutError' ||
@@ -114,7 +121,10 @@ async function requestJson(cohort, options = {}) {
       const text = await response.text();
       let data = null;
       try { data = JSON.parse(text); } catch { /* handled below */ }
-      if (response.ok && data && !data.error) return data;
+      if (response.ok && data && !data.error) {
+        recentAuthorizationSuccess.set(cohort, Date.now());
+        return data;
+      }
 
       const error = new Error(safeMessage(label, response, data));
       error.applicationError = data?.error ? String(data.error) : '';
@@ -128,6 +138,13 @@ async function requestJson(cohort, options = {}) {
       // rejections only for reads/idempotent writes; unsafe writes still fail
       // once, while a genuinely wrong key fails after the bounded sequence.
       const retryAuthorization = retryable && isAuthorizationError(error);
+      if (retryAuthorization &&
+          Date.now() - Number(recentAuthorizationSuccess.get(cohort) || 0) <= RECENT_AUTH_WINDOW_MS) {
+        // A request to this exact Web App succeeded recently with the same
+        // runtime configuration. Treat a later isolated rejection as stale
+        // Google deployment routing and give it a wider healing window.
+        error.authorizationAfterRecentSuccess = true;
+      }
       if (!retryable || attempt >= attempts || (!shouldRetry(error) && !retryAuthorization)) break;
       await sleepImpl(retryDelayFor(error, attempt));
     }
@@ -135,9 +152,15 @@ async function requestJson(cohort, options = {}) {
 
   const suffix = usedAttempts > 1 ? ` after ${usedAttempts} attempts` : '';
   const finalError = new Error(`${String(lastError?.message || `${label} request failed`)}${suffix}`);
-  finalError.transient = shouldRetry(lastError);
+  finalError.authorization = isAuthorizationError(lastError);
+  finalError.authorizationAfterRecentSuccess = lastError?.authorizationAfterRecentSuccess === true;
+  finalError.transient = shouldRetry(lastError) || finalError.authorizationAfterRecentSuccess;
   finalError.attempts = usedAttempts;
   throw finalError;
+}
+
+function clearRecentAuthorizationSuccess() {
+  recentAuthorizationSuccess = new WeakMap();
 }
 
 function appsScriptGet(cohort, params, options = {}) {
@@ -173,6 +196,8 @@ module.exports = {
   DEFAULT_RETRY_ATTEMPTS,
   DEFAULT_MUTATION_TIMEOUT_MS,
   RETRY_DELAYS_MS,
+  RECENT_AUTH_RETRY_DELAYS_MS,
+  RECENT_AUTH_WINDOW_MS,
   REMOTE_COMPLETION_GRACE_MS,
   MUTATING_GET_ACTIONS,
   appsScriptGet,
@@ -183,4 +208,5 @@ module.exports = {
   isTransientApplicationError,
   retryDelayFor,
   shouldRetry,
+  clearRecentAuthorizationSuccess,
 };

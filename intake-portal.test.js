@@ -94,6 +94,14 @@ test('intake backend compatibility accepts current versions without allowing pre
   assert.ok(backendVersionNumber('v35') < MINIMUM_INTAKE_BACKEND_VERSION);
 });
 
+test('intake settings use the shared retrying Apps Script transport', () => {
+  const source = require('node:fs').readFileSync(require.resolve('./intake-settings'), 'utf8');
+  assert.match(source, /appsScriptGet\(cohort/);
+  assert.match(source, /appsScriptPost\(cohort/);
+  assert.match(source, /idempotent: true/);
+  assert.doesNotMatch(source, /AbortSignal\.timeout|await fetch\(/);
+});
+
 test('portal output escapes student and template HTML', () => {
   assert.equal(escapeHtml('<script>"x"</script>'), '&lt;script&gt;&quot;x&quot;&lt;/script&gt;');
 });

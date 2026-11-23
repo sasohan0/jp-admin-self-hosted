@@ -10,20 +10,12 @@
 const { cohorts } = require('./config');
 const { getRoster, clearCache } = require('./roster');
 const { fetchGuildMembers } = require('./discord-members');
+const { appsScriptPost } = require('./apps-script-api');
 
 async function post(cohort, body) {
-  const res = await fetch(cohort.appsScriptUrl, {
-    method: 'POST',
-    redirect: 'follow',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(Object.assign({ key: cohort.apiKey }, body)),
+  return appsScriptPost(cohort, body, {
+    idempotent: true, label: 'Identity audit write', timeoutMs: 180000,
   });
-  const text = await res.text();
-  let data;
-  try { data = JSON.parse(text); }
-  catch { throw new Error(`Sheet API returned non-JSON (HTTP ${res.status})`); }
-  if (!res.ok) throw new Error(data.error || `Sheet API HTTP ${res.status}`);
-  return data;
 }
 
 module.exports = function registerMissing(client) {

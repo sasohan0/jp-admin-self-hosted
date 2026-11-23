@@ -3,10 +3,12 @@ const assert = require('node:assert/strict');
 
 const {
   DEFAULT_RETRY_ATTEMPTS,
+  RECENT_AUTH_RETRY_DELAYS_MS,
   REMOTE_COMPLETION_GRACE_MS,
   RETRY_DELAYS_MS,
   appsScriptGet,
   appsScriptPost,
+  clearRecentAuthorizationSuccess,
   retryDelayFor,
 } = require('./apps-script-api');
 
@@ -52,6 +54,7 @@ test('GET does not retry a JSON application error', async () => {
 });
 
 test('safe requests confirm one isolated authorization rejection', async () => {
+  clearRecentAuthorizationSuccess();
   const replies = [
     response(200, JSON.stringify({ error: 'unauthorized' })),
     response(200, JSON.stringify({ ok: true })),
@@ -66,6 +69,25 @@ test('safe requests confirm one isolated authorization rejection', async () => {
   assert.equal(result.ok, true);
   assert.equal(calls, 2);
   assert.deepEqual(delays, [RETRY_DELAYS_MS[0]]);
+});
+
+test('authorization rejection after a recent success gets a wider self-healing window', async () => {
+  clearRecentAuthorizationSuccess();
+  await appsScriptGet(cohort, { action: 'health' }, {
+    fetchImpl: async () => response(200, JSON.stringify({ ok: true })),
+    sleepImpl: async () => {},
+  });
+  const delays = [];
+  let calls = 0;
+  const result = await appsScriptPost(cohort, { action: 'setState' }, {
+    idempotent: true,
+    fetchImpl: async () => ++calls < 3
+      ? response(200, JSON.stringify({ error: 'unauthorized' }))
+      : response(200, JSON.stringify({ ok: true })),
+    sleepImpl: async delay => { delays.push(delay); },
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(delays, RECENT_AUTH_RETRY_DELAYS_MS.slice(0, 2));
 });
 
 test('safe request can recover after several stale-deployment authorization rejections', async () => {
@@ -84,6 +106,7 @@ test('safe request can recover after several stale-deployment authorization reje
 });
 
 test('persistent authorization rejection remains bounded', async () => {
+  clearRecentAuthorizationSuccess();
   let calls = 0;
   await assert.rejects(
     appsScriptGet(cohort, { action: 'health' }, {
@@ -110,6 +133,20 @@ test('idempotent writes retry transient Apps Script lock errors with a completio
   assert.equal(result.saved, 1);
   assert.equal(calls, 2);
   assert.deepEqual(delays, [REMOTE_COMPLETION_GRACE_MS]);
+});
+
+test('safe form control retries Google invalid-data transient failures', async () => {
+  const replies = [
+    response(200, JSON.stringify({ error: 'AppsScript: Exception: Invalid data updating form.' })),
+    response(200, JSON.stringify({ accepting: false, closed: true })),
+  ];
+  let calls = 0;
+  const result = await appsScriptGet(cohort, { action: 'closeform' }, {
+    fetchImpl: async () => replies[calls++],
+    sleepImpl: async () => {},
+  });
+  assert.equal(calls, 2);
+  assert.equal(result.accepting, false);
 });
 
 test('non-idempotent writes never retry an Apps Script lock error', async () => {

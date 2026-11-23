@@ -4,6 +4,7 @@
 // ============================================================
 
 const { cohorts } = require('./config');
+const { appsScriptPost } = require('./apps-script-api');
 
 function parseSetupCohortSheetCommand(content) {
   const raw = String(content || '').trim();
@@ -27,23 +28,9 @@ function parseSetupCohortSheetCommand(content) {
 }
 
 async function backendPost(cohort, body) {
-  const response = await fetch(cohort.appsScriptUrl, {
-    method: 'POST',
-    redirect: 'follow',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(Object.assign({ key: cohort.apiKey }, body)),
+  return appsScriptPost(cohort, body, {
+    label: 'Cohort Sheet setup', timeoutMs: 180000,
   });
-  const text = await response.text();
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    throw new Error(`Apps Script returned non-JSON (HTTP ${response.status})`);
-  }
-  if (!response.ok || data.error) {
-    throw new Error(data.error || `Apps Script HTTP ${response.status}`);
-  }
-  return data;
 }
 
 function listDeletedTabs(names) {

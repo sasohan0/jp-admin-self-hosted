@@ -10,6 +10,8 @@ const {
   previousWorkdays,
   parseActivityCommand,
   parseAttendanceFollowup,
+  postAttendanceRetryDelay,
+  POST_ATTENDANCE_MAX_ATTEMPTS,
   withoutInterviews,
 } = require('./activity-automation');
 
@@ -51,6 +53,14 @@ test('post-attendance mail is independent of the warning switch and survives dur
     warningDone: true, mailerDone: false,
   });
   assert.equal(parseAttendanceFollowup('{"reportDate":"bad"}'), null);
+});
+
+test('post-attendance recovery backs off while remaining bounded', () => {
+  assert.equal(POST_ATTENDANCE_MAX_ATTEMPTS, 6);
+  assert.equal(postAttendanceRetryDelay(1), 60 * 1000);
+  assert.equal(postAttendanceRetryDelay(2), 5 * 60 * 1000);
+  assert.equal(postAttendanceRetryDelay(6), 60 * 60 * 1000);
+  assert.equal(postAttendanceRetryDelay(99), 60 * 60 * 1000);
 });
 
 test('two-day application emergency requires both days below the configured target', () => {

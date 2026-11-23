@@ -3,6 +3,9 @@
 const {
   normalizeAvailability,
   normalizeDivision,
+  normalizeEducation,
+  normalizeProjectTypes,
+  normalizeStudyStatus,
   normalizeSkills,
   normalizeSubregion,
   normalizeWorkMode,
@@ -69,14 +72,7 @@ function onboardingAnswers(byKey) {
     female: 'female', male: 'male', 'prefer not to say': 'private',
   }[String(byKey.genderPreference || '').trim().toLowerCase()] || '';
   const division = normalizeDivision(byKey.region);
-  const stageText = String(byKey.studyStage || '').toLowerCase();
-  let studyStage = '';
-  if (stageText.includes('graduated')) studyStage = 'graduated';
-  else if (stageText.includes('final year')) studyStage = 'university_final';
-  else if (/1st|2nd|3rd|early/.test(stageText)) studyStage = 'university_early';
-  else if (/college|hsc|board/.test(stageText)) studyStage = 'college';
-  else if (stageText === 'school') studyStage = 'school';
-  else if (stageText) studyStage = 'other';
+  const studyStage = normalizeStudyStatus(byKey.studyStage);
   return {
     gender,
     division,
@@ -85,7 +81,9 @@ function onboardingAnswers(byKey) {
     studyStage,
     jobFocus: normalizeWorkMode(byKey.jobFocus),
     englishLevel: englishLevel(byKey.englishCommunication),
+    education: normalizeEducation(byKey.education),
     skills: normalizeSkills(byKey.technologies),
+    projectTypes: normalizeProjectTypes(byKey.projectTypes),
   };
 }
 

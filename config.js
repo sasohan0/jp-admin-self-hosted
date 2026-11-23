@@ -83,7 +83,7 @@ function cohortDefaults(input) {
         { name: 'Evening', label: '7:00 PM – 8:30 PM', pollCron: '40 19 * * *' },
       ],
     },
-    rtbr: { days: 7, announceCron: '0 20 * * 5' },
+    rtbr: { days: 7, announceCron: '30 17 * * 3' },
     resources: { autoPostCron: '0 11 * * *' },
   };
 }
@@ -191,8 +191,9 @@ const isolatedCohort = isolatedMode ? cohortDefaults({
 }) : null;
 
 // Kept in a separate file so the mentor ZIP can omit production-only IDs.
-// Installer mode never loads or requires this module.
-const legacyEjp = installerMode ? null : require('./legacy-cohort');
+// Only actual legacy mode loads this module; public deployment modes omit it.
+const legacyEjp = (installerMode || registryCohorts || isolatedCohort)
+  ? null : require('./legacy-cohort');
 
 const cohorts = registryCohorts || (isolatedCohort ? [isolatedCohort] : installerMode ? [] : [legacyEjp]);
 const mode = registryCohorts ? 'multi' : isolatedCohort ? 'isolated' : installerMode ? 'installer' : 'legacy';

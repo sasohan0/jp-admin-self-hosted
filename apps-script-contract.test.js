@@ -37,11 +37,13 @@ const EXPECTED_ACTIONS = [
   'submitLeaveRequest', 'decideLeaveRequest',
   'appeals', 'submitAppeal', 'decideAppeal',
   'mailerstatus', 'sendCohortEmailBatch',
+  'mockinterviewscores', 'weeklytopinput', 'saveMockInterviewScore',
+  'markMockInterviewPublished', 'saveWeeklyTop10', 'saveJobTaskOutcome',
 ];
 
-test('Apps Script v60 source parses and exposes every bot API action', () => {
+test('Apps Script v65 source parses and exposes every bot API action', () => {
   assert.doesNotThrow(() => new Function(source));
-  assert.match(source, /const VERSION = 'v60'/);
+  assert.match(source, /const VERSION = 'v65'/);
   assert.match(source, /body\.action === 'saveDawnAttendance'/);
   assert.match(source, /body\.action === 'saveDawnMembershipEvent'/);
   assert.match(source, /body\.action === 'repairDawnAttendance'/);
@@ -50,6 +52,87 @@ test('Apps Script v60 source parses and exposes every bot API action', () => {
   for (const action of EXPECTED_ACTIONS) {
     assert.match(source, new RegExp(`action === '${action}'`), `missing action ${action}`);
   }
+});
+
+test('mock interview and weekly top-10 ledgers are idempotent and preserve history', () => {
+  assert.match(source, /mockInterviewScores: 'Mock_Interview_Scores'/);
+  assert.match(source, /weeklyTop10: 'weekly_Top_10'/);
+  assert.match(source, /weeklyTop10History: 'weekly_top_10_History'/);
+  assert.match(source, /jobTaskLog: 'Job_Task_Log'/);
+  assert.match(source, /if \(!CONFIG\.SHEETS\.mockInterviewScores\)/);
+  assert.match(source, /if \(!CONFIG\.SHEETS\.weeklyTop10\)/);
+  assert.match(source, /function saveMockInterviewScore\(/);
+  assert.match(source, /normalizeDiscordId\(values\[i\]\[0\]\) === guildId/);
+  assert.match(source, /String\(values\[i\]\[3\]\) === assessmentId/);
+  assert.match(source, /rowNumber && \(prior\[19\] \|\| prior\[20\]\)/);
+  assert.match(source, /function markMockInterviewPublished\(/);
+  assert.match(source, /normalizeDiscordId\(values\[i\]\[0\]\) !== guildId/);
+  assert.match(source, /function saveWeeklyTop10\(/);
+  assert.match(source, /function mergeWeeklyTopRows_\(/);
+  assert.doesNotMatch(extractFunction('saveWeeklyTop10'), /ensureTab\(CONFIG\.SHEETS\.weeklyTop10History/);
+  assert.match(source, /'#d9ead3'/);
+  assert.match(source, /function saveJobTaskOutcome\(/);
+});
+
+test('new identity rows explicitly reset inherited inactive fills without recoloring existing rows', () => {
+  const upsert = extractFunction('upsertActiveIdentityRows');
+  assert.match(upsert, /if \(row\) sheet\.getRange\(row, 1, 1, 3\)\.setValues\(\[identity\]\)/);
+  assert.match(upsert, /\.setValues\(rows\)\.setBackground\('#ffffff'\)/);
+  assert.match(extractFunction('appendToBotMap'), /map\.getRange\(map\.getLastRow\(\), 1, 1, BOT_MAP_HEADERS\.length\)\.setBackground\('#ffffff'\)/);
+  assert.match(extractFunction('saveOnboardingFromIntake'), /record\.roleSyncPending = true/);
+});
+
+test('intake and bot read the same onboarding namespace and recover raw legacy answers', () => {
+  const vm = require('node:vm');
+  const key = 'ob_123456789012345678_user_223456789012345678';
+  const properties = {
+    [key]: JSON.stringify({ userId: '223456789012345678', division: 'Dhaka', skills: ['React.js'], updatedAt: '2026-10-17' }),
+    ['ST_' + key]: JSON.stringify({ rulesAccepted: true, updatedAt: '2026-09-10' }),
+    ['ob_999_user_888']: JSON.stringify({ division: 'Other' }),
+    private_secret: 'never returned',
+  };
+  const context = vm.createContext({ PropertiesService: { getScriptProperties: () => ({
+    getProperties: () => ({ ...properties }), getProperty: k => properties[k],
+  }) } });
+  vm.runInContext(extractFunction('readOnboardingRecord_') + '\n' + extractFunction('readStateValue_') + '\n' + extractFunction('readStatePrefix_'), context);
+  const record = JSON.parse(context.readStateValue_(key));
+  assert.equal(record.division, 'Dhaka');
+  assert.equal(record.rulesAccepted, true);
+  assert.deepEqual(record.skills, ['React.js']);
+  const list = context.readStatePrefix_('ob_123456789012345678_user_');
+  assert.deepEqual(Object.keys(list), [key]);
+  assert.equal(JSON.parse(list[key]).division, 'Dhaka');
+  properties['ST_' + key] = JSON.stringify({ division: 'Sylhet', updatedAt: '2026-10-25', roleSyncPending: false });
+  assert.equal(JSON.parse(context.readStateValue_(key)).division, 'Sylhet');
+  properties['ST_' + key] = '';
+  assert.equal(context.readStateValue_(key), '');
+  assert.match(extractFunction('saveOnboardingFromIntake'), /props\.setProperty\('ST_' \+ key, JSON\.stringify\(record\)\)/);
+});
+
+test('one weekly report preserves history, replaces reruns and compares only prior weeks', () => {
+  const vm = require('node:vm');
+  const context = vm.createContext({
+    normalizeSheetDate: value => String(value || '').slice(0, 10),
+    normalizeStudentEmail: value => String(value || '').trim().toLowerCase(),
+    normalizeDiscordId: value => String(value || '').replace(/^'/, ''),
+    WEEKLY_TOP_10_HEADERS: Array(31).fill(''),
+  });
+  vm.runInContext(extractFunction('weeklyTopRow_') + '\n' + extractFunction('mergeWeeklyTopRows_'), context);
+  const student = { name: 'Student', email: 'student@example.com', discordId: '123', rank: 3 };
+  const old = context.weeklyTopRow_(student, '2026-10-11', '2026-10-17', 0);
+  const current = { ...student, rank: 1 };
+  const first = context.mergeWeeklyTopRows_([old], [old], [current], '2026-10-18', '2026-10-24');
+  assert.equal(first.rows.length, 2);
+  assert.equal(first.current[0][26], 3);
+  assert.equal(first.current[0][27], '▲ 2');
+  assert.equal(first.current[0][28], 'YES');
+  const rerun = context.mergeWeeklyTopRows_(first.rows, [old], [current], '2026-10-18', '2026-10-24');
+  assert.equal(rerun.rows.length, 2);
+  assert.equal(rerun.current[0][26], 3);
+  const backfill = context.mergeWeeklyTopRows_(first.rows, [], [current], '2026-10-04', '2026-10-10');
+  assert.equal(backfill.current[0][26], '');
+  assert.equal(backfill.rows.length, 3);
+  assert.throws(() => context.mergeWeeklyTopRows_([['bad-date']], [], [student], '2026-10-18', '2026-10-24'), /invalid identity/);
 });
 
 test('backend creates editable template field types and persists semantic schemas', () => {
@@ -111,6 +194,7 @@ test('intake restoration maps normalized stored keys back to canonical role fiel
   assert.match(helper, /englishcommunication: 'englishCommunication'/);
   assert.match(helper, /genderpreference: 'genderPreference'/);
   assert.match(helper, /studystage: 'studyStage'/);
+  assert.match(helper, /education: 'education'/);
 });
 
 test('RTBR counts native Sheet Date cells and exposes raw activity beside points', () => {
@@ -317,13 +401,14 @@ test('backend uptime schedule is authenticated, durable, and trigger-safe', () =
   assert.match(source, /for \(let i = 1; i < triggers\.length; i\+\+\) ScriptApp\.deleteTrigger/);
 });
 
-test('attendance trusts Form Timestamp and fails closed before matrix writes', () => {
+test('attendance trusts Form Timestamp and skips bad rows without stopping valid reports', () => {
   const analyze = extractFunction('analyzeAttendanceResponses');
   const report = extractFunction('getTodayAttendance');
   assert.match(analyze, /const rowDate = submittedDate/);
   assert.doesNotMatch(analyze, /const rowDate = .*claimedDate/);
-  assert.ok(report.indexOf('analysis.identityIssues.length') < report.indexOf('syncAttendanceMatrix'));
-  assert.match(report, /blocked: true/);
+  assert.doesNotMatch(report, /blocked: true/);
+  assert.match(report, /invalidDateRows:\s*analysis\.invalidDateRows/);
+  assert.match(report, /syncAttendanceMatrix\(today, presentSet, roster\)/);
   assert.match(report, /activeAttendanceRoster\(fullRoster, guildId\)/);
   const activeRoster = extractFunction('activeAttendanceRoster');
   assert.match(activeRoster, /excludedDiscordIds\(guildId\)/);
@@ -525,7 +610,8 @@ test('attendance resolves roster identity aliases and excludes colored rows from
   assert.match(source, /notPresentStudents: notPresentStudents/);
   assert.match(source, /unique name alias/);
   const todayAttendance = extractFunction('getTodayAttendance');
-  assert.match(todayAttendance, /blockReason:\s*'invalid-timestamps'/);
+  assert.doesNotMatch(todayAttendance, /blockReason:\s*'invalid-timestamps'/);
+  assert.match(todayAttendance, /invalidDateRows:\s*analysis\.invalidDateRows/);
   assert.doesNotMatch(todayAttendance, /if \(analysis\.identityIssues\.length \|\|/);
   assert.match(todayAttendance, /syncAttendanceMatrix\(today, presentSet, roster\)/);
   assert.match(todayAttendance, /identityIssues:\s*analysis\.identityIssues/);
@@ -563,6 +649,14 @@ test('outreach writes are message-idempotent and backfill reconciles daily event
   assert.match(source, /outreachSummaries: outreachSummaries/);
   assert.match(source, /attachedToExisting/);
   assert.match(source, /Discord Message ID/);
+});
+
+test('form close is idempotent and optional message failure cannot keep attendance open', () => {
+  const closeForm = extractFunction('closeForm');
+  assert.match(closeForm, /if \(form\.isAcceptingResponses\(\)\) form\.setAcceptingResponses\(false\)/);
+  assert.match(closeForm, /try \{[\s\S]*setCustomClosedFormMessage/);
+  assert.match(closeForm, /return \{ closed: true, messageUpdated:/);
+  assert.ok(closeForm.indexOf('setAcceptingResponses(false)') < closeForm.indexOf('setCustomClosedFormMessage'));
 });
 
 test('attendance identity matching prefers email and accepts one unique name alias', () => {

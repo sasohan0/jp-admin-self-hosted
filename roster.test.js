@@ -4,17 +4,19 @@ const {
   buildDiscordSyncPeople,
   createRosterSyncCoordinator,
   isExcluded,
-  requireCompleteIdentityCoverage,
+  identityCoverage,
   rosterForBackfill,
   setRosterSnapshot,
 } = require('./roster');
 
-test('public cohort reports cannot silently omit unresolved current students', () => {
-  assert.deepEqual(requireCompleteIdentityCoverage({ unmatched: [] }, 'Attendance'), { unmatched: [] });
-  assert.throws(
-    () => requireCompleteIdentityCoverage({ unmatched: [{ discordId: '1' }] }, 'Attendance'),
-    /Attendance paused: 1 current student profile.*real email and valid phone/,
-  );
+test('reports disclose unresolved current students without aborting verified data', () => {
+  assert.deepEqual(identityCoverage({ unmatched: [] }), {
+    ready: true, pendingCount: 0, unmatched: [],
+  });
+  const pending = [{ discordId: '1' }];
+  assert.deepEqual(identityCoverage({ unmatched: pending }), {
+    ready: false, pendingCount: 1, unmatched: pending,
+  });
 });
 
 const cohort = { name: 'TEST', guildId: 'guild-1', supervisorIds: ['supervisor-1'] };

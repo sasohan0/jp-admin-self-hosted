@@ -7,7 +7,12 @@
 // ============================================================
 const { PermissionsBitField } = require('discord.js');
 const { cohorts, forwarder: fwdDefaults } = require('./config');
-const { resolveForwarderRoute, cleanId, forwarderRuntimeStatus } = require('./forwarder-route');
+const {
+  resolveForwarderRoute,
+  cleanId,
+  forwarderRuntimeStatus,
+  remapRoleMentions,
+} = require('./forwarder-route');
 const { report, reportError } = require('./reporter');
 const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 
@@ -201,8 +206,22 @@ async function getForwarderHealth(client, cohort) {
   };
 }
 
-function buildPayload(msg, edited) {
-  let text = `**Forwarded Job Post${edited ? ' (edited)' : ''}:**\n${msg.content || ''}`;
+async function fetchGuildRoles(guild) {
+  if (!guild?.roles) return [];
+  try { return await guild.roles.fetch(); }
+  catch { return guild.roles.cache || []; }
+}
+
+async function buildPayload(msg, edited, destination) {
+  let content = msg.content || '';
+  if (/<@&\d{17,20}>/.test(content)) {
+    const [sourceRoles, destinationRoles] = await Promise.all([
+      fetchGuildRoles(msg.guild),
+      fetchGuildRoles(destination?.guild),
+    ]);
+    content = remapRoleMentions(content, sourceRoles, destinationRoles);
+  }
+  let text = `**Forwarded Job Post${edited ? ' (edited)' : ''}:**\n${content}`;
   if (text.length > 2000) text = text.slice(0, 1997) + '...';
   const payload = {
     content: text,
@@ -299,7 +318,7 @@ module.exports = function registerForwarder(client) {
 
     try {
       const { destination } = await checkRoute(client);
-      const sent = await destination.send(buildPayload(msg, false));
+      const sent = await destination.send(await buildPayload(msg, false, destination));
       fwdMap.set(msg.id, sent);
       if (fwdMap.size > 500) fwdMap.delete(fwdMap.keys().next().value);
       report(sourceCohort.name, 'Forwarded a job post');
@@ -315,10 +334,8 @@ module.exports = function registerForwarder(client) {
     const forwarded = fwdMap.get(newMsg.id);
     if (!forwarded || !newMsg.content) return;
     try {
-      await forwarded.edit({
-        content: buildPayload(newMsg, true).content,
-        allowedMentions: { parse: [] },
-      });
+      const payload = await buildPayload(newMsg, true, forwarded.channel);
+      await forwarded.edit({ content: payload.content, allowedMentions: payload.allowedMentions });
       report(sourceCohort.name, 'Synced an edited job post');
     } catch (err) {
       reportError(sourceCohort.name, `Forward edit sync failed: ${err.message}`);

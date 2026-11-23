@@ -12,13 +12,11 @@ const { cohorts } = require('./config');
 const { getRoster, isExcluded, mention } = require('./roster');
 const { waLink } = require('./contact');
 const { getNumber } = require('./settings');
+const { appsScriptGet } = require('./apps-script-api');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function api(cohort, params) {
-  const qs = Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
-  const res = await fetch(`${cohort.appsScriptUrl}?key=${encodeURIComponent(cohort.apiKey)}&${qs}`, { redirect: 'follow' });
-  const text = await res.text();
-  try { return JSON.parse(text); } catch { throw new Error('Sheet unavailable — redeploy Apps Script'); }
+  return appsScriptGet(cohort, params, { label: 'Engagement data' });
 }
 
 function daysAgo(dateStr, tz) {

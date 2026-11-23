@@ -182,8 +182,8 @@ still incomplete. It never deletes old roles or data. A web-intake resubmission
 updates the student's existing Discord-linked profile and roles automatically.
 
 Configure weekly **Right to Be Referred** membership at any time in private
-`#bot-admin` with `!rtbr top <1-25>`, `!rtbr days <1-90>`, and
-`!rtbr time HH:MM`.
+`#bot-admin` with `!rtbr top <1-25>`, `!rtbr time HH:MM`, and
+`!schedule rtbr <days>`.
 
 Now open `MENTOR_OPERATIONS_GUIDE.md`. It explains how to start attendance and job tracking, operate the weekly reports, review leave requests, and avoid student pings during diagnostics. Use `MENTOR_COMMAND_REFERENCE.md` when you need the complete command list.
 

@@ -5,6 +5,7 @@ const {
   buildManagedCohorts,
   loadManagedCohortsWithRetry,
   normalizeManagedEntries,
+  normalizeRegistryDocument,
   serializeCohort,
   stateKey,
   validateAppsScriptUrl,
@@ -102,6 +103,71 @@ test('managed registry state key is namespaced to the control guild', () => {
     stateKey({ guildId: '123456789012345678' }),
     'managed_cohort_registry_v1_123456789012345678',
   );
+});
+
+test('legacy registries keep their original control while version 2 allows a protected replacement', () => {
+  assert.equal(normalizeRegistryDocument([entry(1), entry(2)], 'cohort_1').controlKey, 'cohort_1');
+  const transferred = normalizeRegistryDocument({ version: 2, controlKey: 'cohort_2', cohorts: [entry(1), entry(2)] });
+  assert.equal(transferred.controlKey, 'cohort_2');
+  const retired = normalizeRegistryDocument({ ...transferred, cohorts: [entry(2)] });
+  assert.equal(retired.cohorts.length, 1);
+  assert.equal(retired.controlKey, 'cohort_2');
+  assert.throws(() => normalizeRegistryDocument({ ...retired, cohorts: [entry(1)] }), /protected control/);
+  assert.throws(() => normalizeRegistryDocument({ ...retired, controlKey: '' }), /protected control/);
+  assert.throws(() => normalizeRegistryDocument({ ...retired, version: 3 }), /invalid/);
+  assert.throws(() => normalizeRegistryDocument([entry(2)], 'cohort_1'), /protected control/);
+});
+
+test('restart after control transfer/retirement retains the original registry and schedule backend', () => {
+  const { spawnSync } = require('node:child_process');
+  const env = { ...process.env, COHORT_CONTROL_KEY: 'cohort_1',
+    COHORT_REGISTRY_JSON: JSON.stringify([entry(1), entry(2)].map(item => ({ key: item.registryKey, name: item.name, guildId: item.guildId, supervisorIds: item.supervisorIds, apiUrlEnv: item.registryKey + '_URL', apiKeyEnv: item.registryKey + '_KEY' }))),
+    cohort_1_URL: entry(1).appsScriptUrl, cohort_1_KEY: entry(1).apiKey,
+    cohort_2_URL: entry(2).appsScriptUrl, cohort_2_KEY: entry(2).apiKey,
+  };
+  for (const key of ['COHORT_NAME', 'COHORT_GUILD_ID', 'COHORT_API_URL', 'COHORT_API_KEY', 'COHORT_SUPERVISOR_IDS', 'JP_INSTALLER_MODE']) delete env[key];
+  const result = spawnSync(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    const entries = ${JSON.stringify([entry(1), entry(2)])};
+    let durable = JSON.stringify(entries);
+    const writes = [];
+    global.fetch = async (url, init) => {
+      assert.match(String(url), /cohort-1\\/exec/);
+      if (init.method === 'POST') { const body = JSON.parse(init.body); writes.push(body); if (body.action === 'setState') durable = body.v; return new Response(JSON.stringify({ saved: true, schedule: body.schedule })); }
+      const action = new URL(url).searchParams.get('action');
+      return new Response(JSON.stringify(action === 'getstate' ? { value: durable } : { schedule: {} }));
+    };
+    (async () => {
+      let managed = require('./managed-cohorts');
+      const config = require('./config');
+      await managed.loadManagedCohorts();
+      assert.equal(managed.controlCohort().registryKey, 'cohort_1');
+      await managed.saveCurrentCohorts(config.cohorts.map(managed.serializeCohort), { controlKey: 'cohort_2' });
+      assert.equal(JSON.parse(durable).controlKey, 'cohort_2');
+      await assert.rejects(managed.saveCurrentCohorts(config.cohorts.map(managed.serializeCohort)), /already saved/);
+      delete require.cache[require.resolve('./managed-cohorts')];
+      managed = require('./managed-cohorts');
+      await managed.loadManagedCohorts();
+      assert.equal(managed.controlCohort().registryKey, 'cohort_2');
+      assert.equal(managed.registryBackend().registryKey, 'cohort_1');
+      const active = config.cohorts.filter(c => c.registryKey === 'cohort_2').map(managed.serializeCohort);
+      await managed.saveCurrentCohorts(active);
+      await assert.rejects(managed.saveCurrentCohorts(active), /already saved/);
+      await managed.loadManagedCohorts();
+      assert.equal(config.cohorts.length, 1);
+      assert.equal(managed.controlCohort().registryKey, 'cohort_2');
+      assert.equal(managed.registryBackend().registryKey, 'cohort_1');
+      const backend = require('./backend-control');
+      await backend.readBackendSchedule();
+      await backend.writeBackendSchedule({});
+      assert.equal(writes.filter(b => b.action === 'setState').length, 2);
+      assert.equal(writes.filter(b => b.action === 'setRenderUptimeSchedule').length, 1);
+      durable = 'corrupt';
+      await assert.rejects(managed.loadManagedCohorts(), /invalid JSON/);
+      assert.equal(config.cohorts.length, 1);
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+  `], { cwd: __dirname, env, encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
 test('managed registry startup retries transient reads without using stale configuration', async () => {

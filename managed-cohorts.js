@@ -1,5 +1,6 @@
 // Durable cohort registry stored in the configured control cohort's Apps Script
-// state. Environment registry values remain the safe bootstrap/fallback.
+// state. Environment values anchor shared storage; failed reads never load
+// stale bootstrap membership.
 const { cohortDefaults, cohorts, mode } = require('./config');
 const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 
@@ -8,6 +9,12 @@ const MAX_COHORTS = 3;
 const MAX_STATE_BYTES = 8500;
 const REQUEST_TIMEOUT_MS = 15000;
 const STARTUP_RETRY_DELAY_MS = 30000;
+// Retiring a Discord cohort must not destroy the registry/wake monitor. Keep
+// the Render bootstrap backend fixed while moving the active control guild.
+const bootstrapCohorts = cohorts.map(cohort => ({ ...cohort, channels: { ...cohort.channels } }));
+let activeControlKey = '';
+let restartPending = false;
+let mutationChain = Promise.resolve();
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -128,14 +135,22 @@ function serializeCohort(cohort) {
 }
 
 function controlKey() {
-  return cleanText(process.env.COHORT_CONTROL_KEY, 32).toLowerCase();
+  return activeControlKey || cleanText(process.env.COHORT_CONTROL_KEY, 32).toLowerCase();
+}
+
+function registryBackend() {
+  const key = cleanText(process.env.COHORT_CONTROL_KEY, 32).toLowerCase();
+  if (!key) return null;
+  const backend = bootstrapCohorts.find(item => item.registryKey === key);
+  if (!backend) throw new Error('COHORT_CONTROL_KEY is not present in the bootstrap registry');
+  return backend;
 }
 
 function controlCohort() {
   const key = controlKey();
   if (!key) return null;
   const cohort = cohorts.find(item => item.registryKey === key);
-  if (!cohort) throw new Error(`COHORT_CONTROL_KEY=${key} is not present in the bootstrap registry`);
+  if (!cohort) throw new Error('The protected control cohort is missing from the active registry');
   return cohort;
 }
 
@@ -154,9 +169,22 @@ async function readManagedState(control) {
   return data.value || '';
 }
 
-async function writeManagedState(control, entries) {
-  const normalized = normalizeManagedEntries(entries);
-  const value = JSON.stringify(normalized);
+function normalizeRegistryDocument(value, bootstrapKey) {
+  const legacy = Array.isArray(value);
+  if (!legacy && (!value || value.version !== 2 || !Array.isArray(value.cohorts))) {
+    throw new Error('Managed registry document is invalid; Discord login stopped');
+  }
+  const entries = normalizeManagedEntries(legacy ? value : value.cohorts);
+  const controlKey = String(legacy ? bootstrapKey : value.controlKey || '').trim().toLowerCase();
+  if (!entries.some(entry => entry.registryKey === controlKey)) {
+    throw new Error('Managed registry must retain its protected control cohort; transfer control before retirement');
+  }
+  return { version: 2, controlKey, cohorts: entries };
+}
+
+async function writeManagedState(control, entries, nextControlKey = controlKey()) {
+  const document = normalizeRegistryDocument({ version: 2, controlKey: nextControlKey, cohorts: entries });
+  const value = JSON.stringify(document);
   if (Buffer.byteLength(value, 'utf8') > MAX_STATE_BYTES) {
     throw new Error('Managed cohort registry is too large to save');
   }
@@ -169,31 +197,35 @@ async function writeManagedState(control, entries) {
     label: 'Managed registry write',
     timeoutMs: REQUEST_TIMEOUT_MS,
   });
-  return normalized;
+  return document;
 }
 
 async function loadManagedCohorts() {
-  const control = controlCohort();
+  const control = registryBackend();
   if (!control) return { enabled: false, source: 'environment', count: cohorts.length };
   if (mode !== 'multi') throw new Error('COHORT_CONTROL_KEY requires COHORT_REGISTRY_JSON mode');
 
   const raw = await readManagedState(control);
   if (!raw) {
     const seeded = await writeManagedState(control, cohorts.map(serializeCohort));
-    return { enabled: true, source: 'seeded', count: seeded.length };
+    activeControlKey = seeded.controlKey;
+    return { enabled: true, source: 'seeded', count: seeded.cohorts.length };
   }
 
   let entries;
   try { entries = JSON.parse(raw); }
   catch { throw new Error('Managed registry state is invalid JSON; Discord login stopped to avoid stale cohort routing'); }
-  const managed = buildManagedCohorts(entries);
-  const managedControl = managed.find(item => item.registryKey === control.registryKey);
-  if (!managedControl) throw new Error(`Managed registry cannot retire its control cohort (${control.name})`);
+  const document = normalizeRegistryDocument(entries, control.registryKey);
+  const managed = buildManagedCohorts(document.cohorts);
+  const managedAnchor = managed.find(item => item.registryKey === control.registryKey);
 
   // The control backend stays anchored to Render bootstrap credentials so an
   // accidental modal edit cannot lock the bot out of its registry.
-  managedControl.appsScriptUrl = control.appsScriptUrl;
-  managedControl.apiKey = control.apiKey;
+  if (managedAnchor) {
+    managedAnchor.appsScriptUrl = control.appsScriptUrl;
+    managedAnchor.apiKey = control.apiKey;
+  }
+  activeControlKey = document.controlKey;
   cohorts.splice(0, cohorts.length, ...managed);
   return { enabled: true, source: 'stored', count: managed.length };
 }
@@ -222,11 +254,17 @@ async function loadManagedCohortsWithRetry(options = {}) {
   throw new Error('Managed cohort registry retry loop ended unexpectedly');
 }
 
-async function saveCurrentCohorts(entries) {
-  const control = controlCohort();
-  if (!control) throw new Error('Managed cohorts are not enabled; set COHORT_CONTROL_KEY once in Render');
-  const normalized = await writeManagedState(control, entries);
-  return buildManagedCohorts(normalized);
+function saveCurrentCohorts(entries, options = {}) {
+  const task = mutationChain.catch(() => {}).then(async () => {
+    if (restartPending) throw new Error('A cohort change is already saved. Wait for the restart before making another change.');
+    const control = registryBackend();
+    if (!control) throw new Error('Managed cohorts are not enabled; set COHORT_CONTROL_KEY once in Render');
+    const document = await writeManagedState(control, entries, options.controlKey || controlKey());
+    restartPending = true;
+    return buildManagedCohorts(document.cohorts);
+  });
+  mutationChain = task;
+  return task;
 }
 
 module.exports = {
@@ -237,6 +275,8 @@ module.exports = {
   loadManagedCohorts,
   loadManagedCohortsWithRetry,
   normalizeManagedEntries,
+  normalizeRegistryDocument,
+  registryBackend,
   saveCurrentCohorts,
   serializeCohort,
   stateKey,

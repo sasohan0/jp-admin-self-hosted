@@ -12,15 +12,21 @@ test('automation day schedules support ranges, lists, and explicit everyday', ()
 
 test('fixed weekly reports retain weekdays while daily automation follows the work calendar', () => {
   assert.deepEqual(DEFAULT_DAYS.weeklyreport, [4]);
-  assert.deepEqual(DEFAULT_DAYS.rtbr, [4]);
+  assert.deepEqual(DEFAULT_DAYS.rtbr, [3]);
+  assert.deepEqual(DEFAULT_DAYS.mockinterviews, [0, 1, 2, 3]);
+  assert.deepEqual(DEFAULT_DAYS.mockinterviewcatchup, [3]);
   assert.deepEqual(DEFAULT_DAYS.interviewfollowup, [4]);
   assert.deepEqual(DEFAULT_DAYS.warningreport, [4]);
   assert.equal(formatDays(JSON.stringify(DEFAULT_DAYS.weeklyreport)), 'Thu');
   assert.ok(SCHEDULE_KEYS.includes('jobs'));
   assert.ok(SCHEDULE_KEYS.includes('weeklyreport'));
+  assert.ok(SCHEDULE_KEYS.includes('mockinterviews'));
+  assert.ok(SCHEDULE_KEYS.includes('mockinterviewcatchup'));
   assert.equal(DEFAULT_DAYS.outreachprompt, undefined);
   assert.ok(FIXED_WEEKDAY_KEYS.has('weeklyreport'));
   assert.ok(FIXED_WEEKDAY_KEYS.has('warningreport'));
+  assert.ok(FIXED_WEEKDAY_KEYS.has('mockinterviews'));
+  assert.ok(FIXED_WEEKDAY_KEYS.has('mockinterviewcatchup'));
   assert.ok(!FIXED_WEEKDAY_KEYS.has('jobs'));
 });
 

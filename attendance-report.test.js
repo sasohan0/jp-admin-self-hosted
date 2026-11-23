@@ -10,7 +10,7 @@ const {
   rosterIdentityCoverage,
 } = require('./attendance');
 
-test('attendance fails closed while any current Discord student lacks verified identity data', () => {
+test('attendance measures missing identity data without aborting verified students', () => {
   assert.deepEqual(rosterIdentityCoverage({ unmatched: [] }), {
     ready: true, pendingCount: 0,
   });
@@ -80,7 +80,7 @@ test('warning-three student remains reportable until the status transition occur
   assert.equal(after.absent.length, 0);
 });
 
-test('same-name present and absent Discord accounts stop unsafe public attendance', () => {
+test('same-name present and absent Discord accounts are detected for safe omission', () => {
   const conflicts = conflictingAttendanceIdentities({
     present: [{ name: 'Khalid Sifullah Siam', discordId: '111' }],
     leave: [],

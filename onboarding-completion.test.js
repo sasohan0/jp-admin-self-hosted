@@ -21,7 +21,7 @@ test('combined completion reminder targets only the incomplete union', () => {
 test('complete intake role data skips the fallback questionnaire before rules acceptance', () => {
   const intakeRecord = {
     division: 'Sylhet', availability: 'limited', jobFocus: 'hybrid',
-    englishLevel: 'advanced', skills: ['Laravel'], rulesAccepted: false,
+    englishLevel: 'advanced', education: 'CSE Graduate', studyStage: 'Graduated / Not Currently Studying', skills: ['Laravel'], rulesAccepted: false,
   };
   assert.equal(isRoleProfileComplete(intakeRecord), true);
   assert.match(source, /accept_rules_public/);
@@ -39,7 +39,7 @@ test('join onboarding waits through a slow intake write before choosing fallback
       if (reads < 3) return {};
       return {
         division: 'Dhaka', subregion: 'Mirpur', availability: 'full_time',
-        jobFocus: 'remote', englishLevel: 'advanced', skills: ['React'],
+        jobFocus: 'remote', englishLevel: 'advanced', education: 'CSE Undergraduate', studyStage: 'University 2nd Year', skills: ['React'],
       };
     },
   });
@@ -52,7 +52,7 @@ test('status separates ready role profiles from rules-only completion', () => {
   const eligible = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
   const base = {
     division: 'Khulna', availability: 'limited', jobFocus: 'remote',
-    englishLevel: 'advanced', skills: ['JavaScript'],
+    englishLevel: 'advanced', education: 'Non-Tech Graduate', studyStage: 'Graduated / Not Currently Studying', skills: ['JavaScript'],
   };
   const result = categorizeOnboarding(eligible, [
     { userId: 'a', ...base, rulesAccepted: true },
@@ -67,7 +67,7 @@ test('status separates ready role profiles from rules-only completion', () => {
 test('status trusts complete bot-managed roles when an older backend omitted onboarding state', () => {
   const roles = [
     'Division · Khulna', 'Availability · Full-Time Ready', 'Work Mode · Remote',
-    'English · Advanced', 'Skill · JavaScript',
+    'English · Advanced', 'Education · CSE Graduate', 'Study Status · Graduated / Not Currently Studying', 'Skill · JavaScript',
   ].map(name => ({ name }));
   const member = { id: '123', roles: { cache: new Map(roles.map((role, index) => [index, role])) } };
   const recovered = recordWithAssignedRoles({ userId: '123' }, member);
@@ -81,14 +81,16 @@ test('a partial legacy answer preserves role categories it did not explicitly re
     userId: '123', division: 'Mymensingh', availability: 'limited',
   }, [
     'Division · Mymensingh', 'Availability · Limited', 'Work Mode · Hybrid',
-    'English · Basic', 'Skill · Laravel', 'Skill · Node.js',
+    'English · Basic', 'Education · Diploma Non-Tech', 'Study Status · Diploma 3rd–4th Semester', 'Skill · Laravel', 'Skill · Node.js',
   ]);
   assert.equal(effective.jobFocus, 'hybrid');
   assert.equal(effective.englishLevel, 'basic');
+  assert.equal(effective.education, 'Diploma Non-Tech');
+  assert.equal(effective.studyStage, 'Diploma 3rd–4th Semester');
   assert.deepEqual(effective.skills, ['Laravel', 'Node.js']);
   assert.deepEqual(onboardingRoleNeeds(effective, [
     'Division · Mymensingh', 'Availability · Limited', 'Work Mode · Hybrid',
-    'English · Basic', 'Skill · Laravel', 'Skill · Node.js',
+    'English · Basic', 'Education · Diploma Non-Tech', 'Study Status · Diploma 3rd–4th Semester', 'Skill · Laravel', 'Skill · Node.js',
   ]).stale, []);
 });
 
@@ -103,17 +105,18 @@ test('targeted onboarding reminder and role repair stay separate from profile re
   assert.match(source, /!onboardingreminder/);
   assert.match(source, /!onboardingrepair/);
   assert.match(source, /components: onboardingOnlyComponents\(rulesMessage\.url\)/);
-  assert.match(source, /Your gender and study-stage answers are not posted publicly/);
+  assert.match(source, /Contact details and gender remain private; education and detailed study status become visible roles/);
 });
 
 test('role audit identifies only roles supported by saved onboarding answers', () => {
   const record = {
     division: 'Dhaka', subregion: 'Mirpur', availability: 'full_time',
-    jobFocus: 'remote', englishLevel: 'advanced', skills: ['Python'],
+    jobFocus: 'remote', englishLevel: 'advanced', education: 'CSE Graduate', studyStage: 'University 4th / Final Year', skills: ['Python'],
   };
   const expected = [
-    'Division · Dhaka', 'Dhaka Area · Mirpur', 'Availability · Full-Time Ready',
-    'Work Mode · Remote', 'English · Advanced', 'Skill · Python',
+    'Division · Dhaka', 'Dhaka Zone · West & North-West', 'Dhaka Area · Mirpur', 'Availability · Full-Time Ready',
+    'Work Mode · Remote', 'English · Advanced', 'Education · CSE Graduate',
+    'Study Status · University 4th / Final Year', 'Skill · Python',
   ];
   assert.deepEqual(onboardingRoleNeeds(record, []), {
     missing: expected, stale: [], profileFields: [],
@@ -123,6 +126,6 @@ test('role audit identifies only roles supported by saved onboarding answers', (
   });
   assert.deepEqual(onboardingRoleNeeds({}, []), {
     missing: [], stale: [],
-    profileFields: ['division', 'availability', 'job preference', 'English level', 'skills'],
+    profileFields: ['division', 'availability', 'job preference', 'English level', 'education', 'study status', 'skills'],
   });
 });

@@ -8,7 +8,7 @@
 // ============================================================
 
 const { cohorts } = require('./config');
-const { getRoster, isExcluded, mention, requireCompleteIdentityCoverage, rosterForBackfill, syncMembers } = require('./roster');
+const { getRoster, identityCoverage, isExcluded, mention, rosterForBackfill, syncMembers } = require('./roster');
 const { isOn } = require('./automations');
 const { getNumber, resolveChannel } = require('./settings');
 const { isScheduledToday } = require('./scheduler');
@@ -22,6 +22,8 @@ const {
   parseHistoryCommand,
 } = require('./history-window');
 const OUTREACH_BACKFILL_BATCH_SIZE = 25;
+const OUTREACH_RETRY_DELAYS_MS = [5 * 60 * 1000, 15 * 60 * 1000, 30 * 60 * 1000];
+const outreachRetryTimers = new Map();
 
 function dhakaDate(ts, timezone) {
   return new Date(ts).toLocaleDateString('en-CA', { timeZone: timezone }); // yyyy-mm-dd
@@ -46,12 +48,70 @@ async function notifyAdmin(client, cohort, text) {
   await admin.send({ content: text, allowedMentions: { parse: [] } }).catch(() => {});
 }
 
+function outreachRetryDelay(attempt) {
+  return OUTREACH_RETRY_DELAYS_MS[Math.min(
+    OUTREACH_RETRY_DELAYS_MS.length - 1,
+    Math.max(0, Number(attempt || 1) - 1),
+  )];
+}
+
+function scheduleOutreachRetry(client, cohort, attempt = 1) {
+  const key = String(cohort.guildId);
+  if (outreachRetryTimers.has(key) || attempt > OUTREACH_RETRY_DELAYS_MS.length) return false;
+  const delay = outreachRetryDelay(attempt);
+  const timer = setTimeout(async () => {
+    outreachRetryTimers.delete(key);
+    let result;
+    try {
+      result = await runQuotaTask(`outreach-recovery:${cohort.guildId}`, () =>
+        runOutreachCheck(client, cohort, false, { notifyFailure: false }));
+    } catch (error) {
+      result = { ok: false, error, publishedMessages: 0 };
+    }
+    if (result?.ok) {
+      if (!result.skipped) {
+        await notifyAdmin(client, cohort,
+          `✅ **Outreach report recovered automatically for ${cohort.name}** after ${attempt} retr${attempt === 1 ? 'y' : 'ies'}. The complete verified report was posted once.`);
+      }
+      return;
+    }
+    if (Number(result?.publishedMessages || 0) > 0) {
+      await notifyAdmin(client, cohort,
+        `⚠️ **Outreach recovery stopped safely for ${cohort.name}.** Discord accepted part of the report before a later send failed, so the bot will not auto-repeat it and create duplicate public messages. Review the channel and rerun \`!outreachcheck\` only if needed.`);
+      return;
+    }
+    if (attempt < OUTREACH_RETRY_DELAYS_MS.length) {
+      scheduleOutreachRetry(client, cohort, attempt + 1);
+      return;
+    }
+    await notifyAdmin(client, cohort,
+      `❌ **Outreach automatic recovery exhausted for ${cohort.name}.** No partial report was posted. Run \`!doctor\` and \`!checkperms\`, then \`!outreachcheck\`. Last error: ${String(result?.error?.message || result?.error || 'unknown error').slice(0, 220)}`);
+  }, delay);
+  timer.unref?.();
+  outreachRetryTimers.set(key, timer);
+  return true;
+}
+
+async function runScheduledOutreachCheck(client, cohort) {
+  const result = await runOutreachCheck(client, cohort, false, { notifyFailure: false });
+  if (result?.ok) return result;
+  if (Number(result?.publishedMessages || 0) > 0) {
+    await notifyAdmin(client, cohort,
+      `⚠️ **Outreach report stopped after Discord accepted part of it for ${cohort.name}.** Automatic repetition is suppressed to prevent duplicate public messages. Review the outreach channel and rerun \`!outreachcheck\` only if needed. Error: ${String(result?.error?.message || result?.error || 'unknown error').slice(0, 180)}`);
+    return result;
+  }
+  const queued = scheduleOutreachRetry(client, cohort, 1);
+  await notifyAdmin(client, cohort,
+    `⚠️ **Outreach report delayed for ${cohort.name}:** ${String(result?.error?.message || result?.error || 'temporary service error').slice(0, 240)}\nNo incomplete result was labelled complete and no public message was posted.${queued ? ' Automatic recovery is queued in **5 minutes**.' : ' A recovery is already queued.'}`);
+  return result;
+}
+
 module.exports = function registerOutreach(client) {
   // ---------- daily check scheduling ----------
   for (const cohort of cohorts) {
     if (!cohort.channels.outreach) continue;
     scheduleAtSetting(cohort, 'outreach', 'outreachtime',
-      () => runQuotaTask(`outreach:${cohort.guildId}`, () => runOutreachCheck(client, cohort)));
+      () => runQuotaTask(`outreach:${cohort.guildId}`, () => runScheduledOutreachCheck(client, cohort)));
     console.log(`[outreach] ${cohort.name}: runtime-configurable daily check active`);
   }
 
@@ -204,14 +264,19 @@ async function backfillHistory(client, cohort, options = {}) {
 // ============================================================
 //  Daily check: ping never-posted + gone-quiet students
 // ============================================================
-async function runOutreachCheck(client, cohort, manual = false) {
+async function runOutreachCheck(client, cohort, manual = false, options = {}) {
+  let publishedMessages = 0;
   try {
-    if (!manual && !(await isOn(cohort, 'outreach'))) { console.log(`[outreach] ${cohort.name}: automation OFF`); return; }
-    if (!manual && !(await isScheduledToday(cohort, 'outreach'))) { console.log(`[outreach] ${cohort.name}: not scheduled today`); return; }
-    requireCompleteIdentityCoverage(
-      await syncMembers(client, cohort, { force: true }),
-      'Outreach report',
-    );
+    if (!manual && !(await isOn(cohort, 'outreach'))) { console.log(`[outreach] ${cohort.name}: automation OFF`); return { ok: true, skipped: true, publishedMessages }; }
+    if (!manual && !(await isScheduledToday(cohort, 'outreach'))) { console.log(`[outreach] ${cohort.name}: not scheduled today`); return { ok: true, skipped: true, publishedMessages }; }
+    const coverage = identityCoverage(await syncMembers(client, cohort, { force: true }));
+    if (!coverage.ready) {
+      const names = coverage.unmatched.slice(0, 20)
+        .map(item => String(item.displayName || item.username || item.discordId || 'unknown member'));
+      await notifyAdmin(client, cohort,
+        `⚠️ **Outreach data unavailable for ${coverage.pendingCount} current member(s).** ` +
+        `The verified roster will still be reported; unresolved members are skipped, never guessed: ${names.join(', ')}`);
+    }
     const staleDays = await getNumber(cohort, 'outreachstale');
     const dailyTarget = await getNumber(cohort, 'outreachdaily');
     const [status, performance, roster] = await Promise.all([
@@ -235,11 +300,14 @@ async function runOutreachCheck(client, cohort, manual = false) {
       .sort((a, b) => a.todayCount - b.todayCount || String(a.name).localeCompare(String(b.name)));
 
     if (!belowTarget.length) {
-      await channel.send(`🌟 **Outreach check:** every active student reached today's **${dailyTarget} outreach update** target. Excellent consistency!`);
-      return;
+      await channel.send(`🌟 **Outreach check:** every verified active student reached today's **${dailyTarget} outreach update** target. Excellent consistency!` +
+        (coverage.ready ? '' : `\n⚠️ Data not found for **${coverage.pendingCount}** current Discord member(s); they were not evaluated.`));
+      publishedMessages++;
+      return { ok: true, publishedMessages };
     }
 
     const lines = [`@everyone\n📣 **Outreach follow-up check** — target: **${dailyTarget} outreach updates/day** (company names, prospect profiles, response updates):`];
+    if (!coverage.ready) lines.push(`⚠️ Data not found for **${coverage.pendingCount}** current Discord member(s); they were skipped and not classified.`);
     for (const student of belowTarget) {
       let context = '';
       if (student.never) context = ' · no outreach has been recorded yet';
@@ -249,16 +317,21 @@ async function runOutreachCheck(client, cohort, manual = false) {
 
     for (const chunk of chunkLines(lines, 1900)) {
       await channel.send({ content: chunk, allowedMentions: { parse: ['users', 'everyone'] } });
+      publishedMessages++;
       await sleep(1200);
     }
     console.log(`[outreach] ${cohort.name}: check posted (${belowTarget.length} below target ${dailyTarget})`);
+    return { ok: true, publishedMessages };
   } catch (err) {
     console.error(`[outreach] ${cohort.name} check failed:`, err.message);
-    await notifyAdmin(
-      client,
-      cohort,
-      `❌ **Outreach report stopped for ${cohort.name}:** ${String(err.message).slice(0, 300)}\nThe current Discord roster was not safely confirmed, so no partial report was posted.`,
-    );
+    if (options.notifyFailure !== false) {
+      await notifyAdmin(
+        client,
+        cohort,
+        `❌ **Outreach report failed for ${cohort.name}:** ${String(err.message).slice(0, 300)}\n${publishedMessages ? 'Discord accepted part of the public report; automatic repetition is suppressed to prevent duplicates.' : 'No incomplete result was labelled as complete and no public report was posted; rerun after the service recovers.'}`,
+      );
+    }
+    return { ok: false, error: err, publishedMessages };
   }
 }
 
@@ -277,4 +350,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 module.exports.backfillHistory = backfillHistory;
 module.exports.runOutreachCheck = runOutreachCheck;
+module.exports.runScheduledOutreachCheck = runScheduledOutreachCheck;
+module.exports.outreachRetryDelay = outreachRetryDelay;
+module.exports.OUTREACH_RETRY_DELAYS_MS = OUTREACH_RETRY_DELAYS_MS;
 module.exports.OUTREACH_BACKFILL_BATCH_SIZE = OUTREACH_BACKFILL_BATCH_SIZE;

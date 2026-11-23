@@ -13,7 +13,7 @@ const REQUIRED = [
   'EmbedLinks',
   'ReadMessageHistory',
 ];
-const REQUIRED_GUILD = ['ManageRoles', 'ManageChannels', 'ManageMessages'];
+const REQUIRED_GUILD = ['ManageRoles', 'ManageChannels', 'ManageMessages', 'KickMembers'];
 
 module.exports = function registerPerms(client) {
   client.on('messageCreate', async (msg) => {
@@ -28,7 +28,7 @@ module.exports = function registerPerms(client) {
     const missingGuild = REQUIRED_GUILD.filter(p => !me.permissions.has(p));
     lines.push(missingGuild.length
       ? `❌ **Server-level permissions** — missing: \`${missingGuild.join('`, `')}\``
-      : `✅ **Server-level permissions** — Manage Roles, Channels, and Messages available${me.permissions.has('Administrator') ? ' (Administrator)' : ''}`);
+      : `✅ **Server-level permissions** — Manage Roles, Channels, Messages, and Kick Members available${me.permissions.has('Administrator') ? ' (Administrator)' : ''}`);
 
     for (const [label, id] of Object.entries(cohort.channels)) {
       if (!id || id.startsWith('PASTE')) continue;

@@ -7,6 +7,7 @@
 const { cohorts } = require('./config');
 const { getRoster, isExcluded } = require('./roster');
 const { report } = require('./reporter');
+const { appsScriptPost } = require('./apps-script-api');
 
 module.exports = function registerResume(client) {
   client.on('messageCreate', async (msg) => {
@@ -27,16 +28,9 @@ module.exports = function registerResume(client) {
       const jumpLink = `https://discord.com/channels/${msg.guildId}/${msg.channelId}/${msg.id}`;
       const fileUrl = hasAttachment ? msg.attachments.first().url : (linkMatch ? linkMatch[0] : '');
 
-      const res = await fetch(cohort.appsScriptUrl, {
-        method: 'POST', redirect: 'follow',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          key: cohort.apiKey, action: 'saveResume',
-          email: s.email, link: jumpLink, fileUrl,
-        }),
-      });
-      const data = await res.json();
-      if (data.error) throw new Error(data.error);
+      await appsScriptPost(cohort, {
+        action: 'saveResume', email: s.email, link: jumpLink, fileUrl,
+      }, { idempotent: true, label: 'Resume save' });
       await msg.react('📄').catch(() => {});
       report(cohort.name, `Resume updated: ${s.name}`);
     } catch (err) {

@@ -94,7 +94,7 @@ module.exports = function registerControlCenter(client) {
                 '`!time outreachprompt 06:00` · `!time interviewprompt 06:00`',
                 '`!schedule jobs sun-thu` · `!schedule workshop everyday`',
                 '`!questions` · `!workshop` — clickable schedule controls',
-                '`!set rtbrdays 7` · `!set rtbrtop 10`',
+                '`!set rtbrtop 10` · `!time rtbr 17:30` · `!schedule rtbr wed`',
               ].join('\n'),
             },
             {

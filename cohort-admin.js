@@ -8,6 +8,7 @@
 const { cohorts } = require('./config');
 const crypto = require('node:crypto');
 const { askJson } = require('./groq');
+const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 const {
   FORM_KINDS,
   defaultTemplate,
@@ -25,42 +26,22 @@ function stateKey(cohort, scope, kind = '') {
   return `formtpl_${cohort.guildId}_${scope}${kind ? `_${kind}` : ''}`;
 }
 
-async function parseJsonResponse(res) {
-  const text = await res.text();
-  let data;
-  try { data = JSON.parse(text); }
-  catch { throw new Error(`Backend returned non-JSON (HTTP ${res.status}). Deploy the latest Apps Script Web App version.`); }
-  if (!res.ok) throw new Error(`Backend HTTP ${res.status}`);
-  if (data.error) throw new Error(data.error);
-  return data;
-}
-
 async function getState(cohort, key) {
-  const url = new URL(cohort.appsScriptUrl);
-  url.searchParams.set('action', 'getstate');
-  url.searchParams.set('key', cohort.apiKey);
-  url.searchParams.set('k', key);
-  const res = await fetch(url, { redirect: 'follow' });
-  return (await parseJsonResponse(res)).value || '';
+  return (await appsScriptGet(cohort, { action: 'getstate', k: key }, {
+    label: 'Form template state read',
+  })).value || '';
 }
 
 async function setState(cohort, key, value) {
-  const res = await fetch(cohort.appsScriptUrl, {
-    method: 'POST',
-    redirect: 'follow',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key: cohort.apiKey, action: 'setState', k: key, v: value }),
+  return appsScriptPost(cohort, { action: 'setState', k: key, v: value }, {
+    idempotent: true, label: 'Form template state write',
   });
-  return parseJsonResponse(res);
 }
 
 async function build(cohort, name, template, kinds = ['enrollment', 'attendance']) {
-  const res = await fetch(cohort.appsScriptUrl, {
-    method: 'POST', redirect: 'follow',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key: cohort.apiKey, action: 'createForms', cohort: name, spec: template, kinds }),
-  });
-  return parseJsonResponse(res);
+  return appsScriptPost(cohort, {
+    action: 'createForms', cohort: name, spec: template, kinds,
+  }, { label: 'Form creation', timeoutMs: 180000 });
 }
 
 async function loadTemplatePair(cohort, scope = 'working', requireExisting = false) {
@@ -148,12 +129,32 @@ function usage() {
     '`!formtemplate title|description <kind> | New text`',
     '`!formtemplate collectemail <kind> on|off`',
     '`!formtemplate validate` · `restorecore enrollment|attendance|all`',
+    '`!formtemplate upgraderoles confirm` — refresh role fields, Dhaka areas, and project domains',
     '`!formtemplate save <name>` · `load <name>` · `list` · `delete <name> confirm`',
     '`!formtemplate reset enrollment|attendance|all confirm`',
     'Build: `!createforms attendance [cohort name]` for portal + attendance only; legacy `!createforms <cohort name>` builds both Google Forms.',
     'Types: `text`, `email`, `paragraph`, `choice`, `checkbox`, `scale`, `date`, `time`.',
     'Scale extras: `| 1 | 5 | Poor | Excellent`.',
   ].join('\n');
+}
+
+function upgradeRoleProfileFields(template) {
+  const working = normalizeTemplate(template);
+  const defaults = defaultTemplate();
+  for (const key of ['subregion', 'education', 'studyStage', 'projectTypes']) {
+    const replacement = defaults.enrollment.fields.find(field => field.key === key);
+    const index = working.enrollment.fields.findIndex(field => field.key === key);
+    if (index < 0) {
+      working.enrollment.fields.push({ ...replacement });
+      continue;
+    }
+    const existing = working.enrollment.fields[index];
+    working.enrollment.fields[index] = {
+      ...replacement,
+      ...(existing.id ? { id: existing.id } : {}),
+    };
+  }
+  return working;
 }
 
 function ensureIndex(form, raw) {
@@ -184,6 +185,14 @@ async function handleTemplateCommand(msg, cohort, content) {
     const result = validateTemplate(await loadTemplatePair(cohort));
     return msg.reply({
       content: result.errors.length ? `❌ Template cannot be built yet:\n${result.errors.map(x => `• ${x}`).join('\n')}` : '✅ Working template is valid and contains every bot-required field.',
+      allowedMentions: { parse: [] },
+    });
+  }
+  if (/^upgraderoles\s+confirm$/i.test(rest)) {
+    const template = upgradeRoleProfileFields(await loadTemplatePair(cohort));
+    await saveTemplatePair(cohort, template);
+    return msg.reply({
+      content: '✅ Updated the Dhaka-area, Education, detailed Study Status, and project-domain questions. All other template questions and all saved responses were preserved.',
       allowedMentions: { parse: [] },
     });
   }
@@ -302,6 +311,18 @@ function specToText(template) {
   }).join('\n\n');
 }
 
+function parseCreateFormsRequest(argumentsText, fallbackName) {
+  const text = String(argumentsText || '').trim();
+  const attendancePrefix = text.match(/^(?:attendance(?:[\s_-]?(?:only|form))?|only\s+attendance)(?:\s+|$)/i);
+  const attendanceOnly = Boolean(attendancePrefix);
+  const requestedName = attendanceOnly ? text.slice(attendancePrefix[0].length).trim() : text;
+  return {
+    attendanceOnly,
+    name: requestedName || fallbackName,
+    kinds: attendanceOnly ? ['attendance'] : ['enrollment', 'attendance'],
+  };
+}
+
 module.exports = function registerCohortAdmin(client) {
   client.on('messageCreate', async (msg) => {
     if (msg.author.bot) return;
@@ -324,9 +345,7 @@ module.exports = function registerCohortAdmin(client) {
 
     if (lower.startsWith('!createforms')) {
       const argumentsText = content.slice('!createforms'.length).trim();
-      const attendanceOnly = /^attendance(?:\s|$)/i.test(argumentsText);
-      const name = (attendanceOnly ? argumentsText.replace(/^attendance\b/i, '').trim() : argumentsText) || cohort.name;
-      const kinds = attendanceOnly ? ['attendance'] : ['enrollment', 'attendance'];
+      const { attendanceOnly, name, kinds } = parseCreateFormsRequest(argumentsText, cohort.name);
       await msg.reply({
         content: attendanceOnly
           ? `🛠 Creating the daily attendance Form for **${name}**. Enrollment will use the intake portal.`
@@ -408,4 +427,6 @@ async function postResult(msg, name, data) {
 }
 
 module.exports.loadTemplatePair = loadTemplatePair;
+module.exports.parseCreateFormsRequest = parseCreateFormsRequest;
 module.exports.saveTemplatePair = saveTemplatePair;
+module.exports.upgradeRoleProfileFields = upgradeRoleProfileFields;

@@ -15,7 +15,7 @@ test('private placement answers map to the existing onboarding role vocabulary',
     studyStage: 'University 1st–3rd year',
   }), {
     gender: 'private', division: 'Abroad', subregion: '', availability: 'limited',
-    studyStage: 'university_early', jobFocus: '', englishLevel: '', skills: [],
+    studyStage: 'University 1st–3rd Year (Unspecified)', jobFocus: '', englishLevel: '', education: '', skills: [], projectTypes: [],
   });
 });
 
@@ -49,7 +49,7 @@ test('default portal preserves every non-Discord STRIDE field and its own rules 
     'onsiteAreas', 'remoteReason', 'education', 'englishCommunication',
     'experience', 'jobHolder', 'nextExam', 'jobMotivation', 'resume',
     'linkedin', 'linkedinRestricted', 'github', 'portfolio', 'bestProject',
-    'technologies', 'positions', 'freeTimeSlots', 'jobSeriousness',
+    'technologies', 'projectTypes', 'positions', 'freeTimeSlots', 'jobSeriousness',
     'specialReferral', 'comments', 'genderPreference', 'studyStage',
     'availability', 'rulesCommitment',
   ];
@@ -92,7 +92,7 @@ test('intake validation returns structured answers and canonical tracking identi
   });
   assert.deepEqual(result.onboarding, {
     gender: '', division: 'Dhaka', subregion: 'Mirpur', availability: '',
-    studyStage: '', jobFocus: '', englishLevel: '', skills: ['React.js', 'Node.js'],
+    studyStage: '', jobFocus: '', englishLevel: '', education: '', skills: ['React.js', 'Node.js'], projectTypes: [],
   });
   assert.equal(result.answers.find(answer => answer.semanticKey === 'technologies').value, 'React, Node');
 });
@@ -103,7 +103,7 @@ test('subregion is required only for Dhaka and hidden values cannot leak through
     name: 'Student', enrollmentemail: 'student@example.com', phone: '+8801712345678',
     genderpreference: 'Male', studystage: 'Graduated / not currently studying',
     availability: 'Full-time job ready now', jobfocus: 'Remote', onsiteareas: 'N/A',
-    remotereason: 'I can work remotely.', education: 'CSE — Graduate',
+    remotereason: 'I can work remotely.', education: 'CSE Graduate',
     englishcommunication: '4', experience: 'Fresher', jobholder: 'No',
     nextexam: 'None', jobmotivation: 'Career growth', resume: 'https://example.com/resume',
     linkedin: 'https://linkedin.com/in/example', linkedinrestricted: 'No',

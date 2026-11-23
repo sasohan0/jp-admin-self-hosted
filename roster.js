@@ -147,15 +147,13 @@ function syncMembers(client, cohort, options = {}) {
   return syncCoordinator.sync(client, cohort, options);
 }
 
-function requireCompleteIdentityCoverage(result, operation = 'Operation') {
-  const pending = Array.isArray(result?.unmatched) ? result.unmatched.length : 0;
-  if (pending) {
-    throw new Error(
-      `${operation} paused: ${pending} current student profile(s) need a real email and valid phone. ` +
-      'Run !profilecheck and complete the private surveys.',
-    );
-  }
-  return result;
+function identityCoverage(result) {
+  const unmatched = Array.isArray(result?.unmatched) ? result.unmatched : [];
+  return {
+    ready: unmatched.length === 0,
+    pendingCount: unmatched.length,
+    unmatched,
+  };
 }
 
 async function rosterForBackfill(client, cohort, options = {}) {
@@ -186,7 +184,7 @@ module.exports = {
   syncMembers,
   rosterForBackfill,
   createRosterSyncCoordinator,
-  requireCompleteIdentityCoverage,
+  identityCoverage,
   normalizeUsername,
   buildDiscordSyncPeople,
   clearCache,

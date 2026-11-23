@@ -4,6 +4,7 @@
 //  Supervisors can request the in-memory summary with !dailyreport.
 // ============================================================
 const { cohorts } = require('./config');
+const { appsScriptGet } = require('./apps-script-api');
 
 const logs = {}; // guildId -> [{time, text, error}]
 const logKey = (cohortName) =>
@@ -40,12 +41,11 @@ async function postDaily(client, cohort) {
     // pull live daily stats from the sheet so the report always has data
     let stats = '';
     try {
-      const api = (p) => fetch(`${cohort.appsScriptUrl}?key=${encodeURIComponent(cohort.apiKey)}&${p}`, { redirect: 'follow' }).then(r => r.json());
       const { getNumber } = require('./settings');
       const jobTarget = await getNumber(cohort, 'jobstarget');
       const [att, rtbr] = await Promise.all([
-        api('action=attendance'),
-        api(`action=rtbr&days=1&jobTarget=${encodeURIComponent(jobTarget)}`),
+        appsScriptGet(cohort, { action: 'attendance' }, { label: 'Daily attendance summary' }),
+        appsScriptGet(cohort, { action: 'rtbr', days: 1, jobTarget }, { label: 'Daily RTBR summary' }),
       ]);
       const active = (rtbr.students || []).length;
       stats =
@@ -53,10 +53,7 @@ async function postDaily(client, cohort) {
         `• Interviews today: ${(att.interviewsToday || []).length}\n` +
         `• Students scoring today: ${active}`;
     } catch (e) {
-      const stale = /Unexpected token|DOCTYPE|not valid JSON/.test(e.message);
-      stats = stale
-        ? '⚠️ _Apps Script needs redeploying (Manage deployments → New version). Switches below are live._'
-        : '_(live stats unavailable)_';
+      stats = `_(live stats unavailable: ${String(e.message || 'temporary backend error').slice(0, 160)})_`;
     }
 
     const { isOn } = require('./automations');

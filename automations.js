@@ -25,6 +25,7 @@ const KEYS = {
   leaderboard: 'Question-score leaderboard',
   weeklyreport: 'Weekly performance leaderboard',
   rtbr: 'Weekly Right-To-Be-Referred board',
+  mockinterviews: 'Daily mock-interview preparation, scoring, and Wednesday catch-up',
   resources: 'Daily resource repost',
   dmnudges: 'Personal DM nudges to lagging students',
   suggestions: 'AI activity suggestions in bot-admin',
@@ -40,6 +41,9 @@ const KEYS = {
   contentsync: 'Periodic reusable content backfill',
   discipline: 'Dawn Focus Circle check-ins and permit workflow',
   mailer: 'Post-attendance absence and warning email batches',
+  progress: 'Morning goals and nightly daily-progress board',
+  regional: 'Regional-hub daily guidance',
+  regionalreport: 'Regional-hub weekly accountability report',
 };
 const PARENTS = {
   outreachprompt: 'activityprompts',
@@ -49,17 +53,24 @@ const PARENTS = {
   warningreport: 'reports',
   jobemergency: 'escalations',
   interviewfollowup: 'escalations',
+  regionalreport: 'regional',
 };
 
 // A newly opened cohort needs identity/roster syncing (always-on handlers),
 // attendance, job tracking and durable content reconciliation. Noisy student
 // programmes remain held until a mentor intentionally starts them.
-const STARTER_ON = Object.freeze(['attendance', 'jobs', 'contentsync']);
+const STARTER_ON = Object.freeze(['attendance', 'jobs', 'contentsync', 'progress']);
 
 const cache = {}; // guildId -> { at, states }
 
 function isAutomationCommand(content) {
   return /^!automation(?:\s|$)/i.test(String(content || '').trim());
+}
+
+function parseAutomationTargets(value) {
+  const targets = [...new Set(String(value || '').toLowerCase().split(/[\s,]+/).filter(Boolean))];
+  if (targets.length === 1 && targets[0] === 'all') return Object.keys(KEYS);
+  return targets;
 }
 
 async function fetchStates(cohort) {
@@ -83,7 +94,7 @@ async function isOn(cohort, key) {
   if (['leaderboard', 'weeklyreport'].includes(key) && states.reports === '0') return false;
   if (PARENTS[key] && states[PARENTS[key]] === '0') return false;
   if (states[key] !== undefined) return states[key] === '1';
-  return !['dmnudges', 'suggestions', 'specialworkshop', 'mailer'].includes(key);
+  return !['dmnudges', 'suggestions', 'specialworkshop', 'mailer', 'regional', 'regionalreport'].includes(key);
 }
 
 async function setOn(cohort, key, on) {
@@ -96,7 +107,7 @@ async function setOn(cohort, key, on) {
 }
 
 function defaultOn(key) {
-  return !['dmnudges', 'suggestions', 'specialworkshop', 'mailer'].includes(key);
+  return !['dmnudges', 'suggestions', 'specialworkshop', 'mailer', 'regional', 'regionalreport'].includes(key);
 }
 
 async function resolvedStates(cohort) {
@@ -131,7 +142,7 @@ function registerAutomations(client) {
     const cohort = cohorts.find(c => c.guildId === msg.guildId);
     if (!cohort || !cohort.supervisorIds.includes(msg.author.id)) return;
 
-    const [, action, target] = content.toLowerCase().split(/\s+/);
+    const [, action, ...targetParts] = content.toLowerCase().split(/\s+/);
 
     if (!action || action === 'list') {
       const lines = [];
@@ -174,10 +185,10 @@ function registerAutomations(client) {
       return;
     }
 
-    if (!['stop', 'start'].includes(action)) return msg.reply('Usage: `!automation [list|start|stop] <key|all>`');
+    if (!['stop', 'start'].includes(action)) return msg.reply('Usage: `!automation [list|start|stop] <key[,key...]|all>`');
     const on = action === 'start';
-    const targets = target === 'all' ? Object.keys(KEYS) : [target];
-    if (!targets.every(t => t in KEYS)) {
+    const targets = parseAutomationTargets(targetParts.join(' '));
+    if (!targets.length || !targets.every(t => t in KEYS)) {
       return msg.reply(`❓ Unknown key. Valid: ${Object.keys(KEYS).map(k => `\`${k}\``).join(', ')}, \`all\``);
     }
     for (const t of targets) await setOn(cohort, t, on);
@@ -199,4 +210,5 @@ module.exports = {
   resolvedStates,
   KEYS,
   PARENTS,
+  parseAutomationTargets,
 };

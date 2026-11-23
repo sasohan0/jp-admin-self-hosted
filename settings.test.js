@@ -24,8 +24,8 @@ test('target validation accepts bounded whole numbers', () => {
 test('every runtime automation clock has a friendly command alias', () => {
   assert.deepEqual(Object.keys(TIMES), [
     'formopen', 'formclose', 'outreach', 'jobs', 'activityreconcile', 'questionplan', 'leaderboard',
-    'workshopannounce', 'workshopnoshow', 'weeklyreport', 'rtbr', 'resources',
-    'dmnudges', 'suggestions', 'outreachprompt', 'interviewprompt',
+    'workshopannounce', 'workshopnoshow', 'weeklyreport', 'rtbr', 'mockinterview', 'mockinterviewcatchup', 'resources',
+    'dmnudges', 'suggestions', 'dailygoals', 'dailyprogress', 'regionaldaily', 'regionalweekly', 'outreachprompt', 'interviewprompt',
     'communicationprompt', 'attendancewarning', 'warningreport', 'jobemergency',
     'interviewmorning', 'interviewreview', 'contentsync',
     'dawnreset', 'dawnprompt', 'dawncheck',

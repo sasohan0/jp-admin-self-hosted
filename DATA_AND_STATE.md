@@ -1,7 +1,7 @@
 # Data, Environment, and State Contracts
 
 The complete Apps Script source is stored in `Code-v19-FINAL.gs`; its internal
-backend version is now `v56`. This document records the contract shared by that
+backend version is now `v65`. This document records the contract shared by that
 backend and all bot callers. If an action or response changes, update both sides,
 the contract tests, and the deployed Apps Script Web App version.
 
@@ -70,13 +70,23 @@ For Discord-managed add/update/retire, configure these once:
 
 | Variable | Meaning |
 | --- | --- |
-| `COHORT_CONTROL_KEY` | Registry key of the protected control cohort, normally `stride`. |
+| `COHORT_CONTROL_KEY` | Immutable bootstrap registry/wake backend key and initial protected cohort, normally `stride`; later Discord control transfers are stored in the registry document. |
 | `RENDER_DEPLOY_HOOK_URL` | Secret deploy hook for this Render service only. Do not use a broad Render API key. |
 
 On first managed startup the bootstrap registry is copied into the control
 cohort's Apps Script state. Later starts use that saved state before Discord
-login. The control cohort remains anchored to its bootstrap URL/key and cannot
-be retired through Discord.
+login. The bootstrap backend remains anchored to its Render URL/key. The protected
+active control cohort can be changed with `!cohorts control <replacement-key>`;
+after its confirmed restart, the former cohort can be retired. Keep the original
+bootstrap Apps Script and Render variables: they still host the registry and wake
+schedule. No currently protected cohort can be removed without a replacement.
+
+Managed registry state accepts the legacy array or a version-2 document
+`{version:2,controlKey,cohorts:[...]}`. A transfer writes membership and protection
+together under the existing `managed_cohort_registry_v1_<bootstrapGuildId>` key.
+Backend credentials remain private. Startup never falls back to stale bootstrap
+membership on an invalid/unreachable saved document. A pending successful write
+blocks other registry changes until the process restarts.
 
 ### Optional schedule/content overrides
 
@@ -148,6 +158,8 @@ does not mark rules accepted or finalize roles by itself.
 | `discipline` | `dawn-focus-circle` | — | Normal text channel hidden from `@everyone`; role members send during the configurable window (default always), while student thread creation stays denied. |
 | `issues` | `issues` | `issue`, `leave-requests`, `leave-request` | Normal student-facing request channel; leave reasons open privately and are sent only to bot-admin/Sheet. |
 | `eliminated` | `eliminated-students` | `eliminated-student`, `inactive-students` | Readable student status/appeal channel; ordinary members cannot post. Third-warning notices mention only the affected student and include a mobile appeal button. |
+| `terminated` | `terminated-students` | `terminated-student`, `termination-log` | Read-only public audit of confirmed mentor terminations; contact data is prohibited. |
+| `dailyProgress` | `daily-progress` | `student-progress`, `progress` | Read-only goals/progress board; bot and supervisors may post. |
 
 Names are normalized by removing emoji/symbol separators and numeric prefixes.
 Explicit valid text-channel IDs win in `!setupserver`; startup `discover.js`
@@ -168,15 +180,17 @@ base channel map.
   timeout, network error, or a recognized temporary Apps Script JSON failure
   such as Script Lock contention. Timeout/lock retries include a 15-second
   remote-completion grace because aborting the HTTP wait does not cancel an
-  Apps Script execution. One isolated `unauthorized` response is confirmed
-  through the same bounded five attempts on safe requests; a persistent wrong
-  key still stops after that sequence.
+  Apps Script execution. An isolated `unauthorized` response is confirmed
+  through the same bounded five attempts on safe requests. When the same
+  cohort backend succeeded during the preceding ten minutes, those attempts
+  use a wider delay window because Google may be routing briefly to a stale
+  deployment; a persistent wrong key still stops after the bounded sequence.
   Retry URLs carry harmless cache-busting parameters. Non-idempotent writes are
   never retried by default.
 - Callers expect JSON. A persistent HTML/DOCTYPE or `Unexpected token '<'`
   usually means a stale deployment, incorrect Web App access setting, or an
   archived/wrong `/exec` URL; a one-off occurrence can be a Google edge error.
-- `doctor.js` expects backend health version `v56`, except the intentionally frozen closing EJP-13 backend at v55.
+- `doctor.js` expects backend health version `v65` (the intentionally frozen EJP-13 exception remains v55).
 - API executions open the explicitly stored `JP_SPREADSHEET_ID`; they do not
   depend on an active editor spreadsheet in Web App requests.
 - Enrollment and attendance response-tab names are stored separately so copied
@@ -204,6 +218,8 @@ base channel map.
 | `rtbr` | RTBR/DM/engagement/match/suggest/reporter/weekly report | Rolling combined student scores/components plus raw application/interview/workshop counts. Native Sheet dates are normalized before range checks. Callers pass the guild's validated `jobTarget`; missing/invalid values retain the legacy 15 default. |
 | `studentinfo` | students/engagement/match | Enriched identity/contact/location/resume/project information. |
 | `performance` | weekly-report/student-reports/followup | Date-bounded jobs, attendance, interviews, outreach, per-date application/outreach values, approved leave dates, communication/question, and workshop metrics; optional private interview history and phone data. Attendance counts each student/date once even when duplicate matrix rows or date columns exist. |
+| `mockinterviewscores` | `mock-interviews.js` | Private week/guild-bounded mentor assessments and publication checkpoints. |
+| `weeklytopinput` | `mock-interviews.js`, `rtbr.js` | One bounded performance + mock-score + availability/work-mode input; missing assessments are returned separately and never stop the report. |
 | `leaverequests` | `leave.js` | Pending/decided private requests for the one-message `!openleaves` supervisor manager. |
 | `leavecalendar` | Attendance/Dawn checks | Students with approved `L` on one date; used to suppress false absence/target penalties. |
 | `dawnabsences` | `followup.js` | Date-bounded Dawn `A` records with approved leave excluded. |
@@ -219,6 +235,10 @@ base channel map.
 | Action | Main caller | Payload/use |
 | --- | --- | --- |
 | `setState` | shared state modules | `k`, `v`; persistent control/onboarding/settings value. |
+| `saveMockInterviewScore` | `mock-interviews.js` | Idempotently upserts one cohort/week/student assessment with three bounded scores, evidence notes, generated feedback, question-set ID, and mentor ID. |
+| `markMockInterviewPublished` | `mock-interviews.js` | Idempotently checkpoints the public feedback message after the score is durable. |
+| `saveJobTaskOutcome` | `mock-interviews.js` | Upserts one explicit student/day employer-task count and private evidence note; no text inference is used. |
+| `saveWeeklyTop10` | `rtbr.js` | Upserts the requested week in the single visible `weekly_Top_10` report, retains other weeks, merges legacy history without duplicates, compares previous position only with earlier weeks, and colors repeat qualifiers green. Private score/task ledgers and legacy history remain preserved hidden. |
 | `saveDawnAttendance` | `dawn-discipline.js` | One idempotent batch after the configured Sunday–Thursday window (default 05:00–07:00). The bounded Discord scan starts at the exact window end and keeps only in-window messages. It upserts the horizontal `Dawn_Attendance` matrix by email/date; cells contain `P · HH:MM`, approved `L`, or `A`. Message text is not stored. |
 | `submitLeaveRequest` | `leave.js` | Idempotently creates a private pending leave request for one active Discord-linked student. |
 | `decideLeaveRequest` | `leave.js` | Approves/rejects once; approval writes `L` to each selected configured working date in Attendance. |
@@ -278,7 +298,15 @@ The backend `setState/getstate/getstates` facility is used as a key-value store.
 | `excl_<guildId>` | `exclude.js` / roster | Comma-separated Discord user IDs. |
 | `inactive_student_meta_v1_<guildId>` | `exclude.js`, `inactive-controls.js` | Per-student inactive date, source, reason, and recording timestamp for the private control panel. Existing warning timestamps are used only as a safe legacy fallback; unknown legacy dates are never invented. Verified activation removes the student's metadata. |
 | `warning_report_last_v1_<guildId>` | `warning-controls.js` | Last cohort-local date whose scheduled private warning report completed. It makes the 30-minute recovery window restart-safe and duplicate-safe. Manual `!warningreport` does not change this marker. |
-| `ob_<guildId>_user_<userId>` | `onboarding.js` | JSON Discord-ID-keyed role profile: division, conditional Dhaka area, availability, work mode, English level, multiple skills, rules acceptance, and optional private placement answers. Authenticated intake resubmission updates mutable values. |
+| `termination_history_v1_<guildId>` | `moderation.js` | Bounded last 20 completed bot-managed terminations: IDs, public cause, mentor ID, timestamp, and contact-free evidence snapshot. |
+| `daily_progress_<goals\|progress>_v1_<guildId>` | `daily-progress.js` | Last cohort-local date whose scheduled morning/night board completed; manual runs do not change it. |
+| `regional_hubs_v1_<guildId>` | `regional-hubs.js` | Enabled/merged hubs, access-role membership, channel/leader-role IDs, leader slots, targets, survey deadlines, pinned routine message IDs, bounded custom guidance, and opt-in poll/AI-challenge settings plus last-run dates. |
+| `regional_survey_v1_<guildId>_<hubKey>` | `regional-hubs.js` | Last 60 leader commitments for one hub: Discord ID, promised hours/week, jobs/day, and timestamp; no private contact data. |
+| `regional_post_v1_<guildId>_<daily\|report>_<hubKey>` | `regional-hubs.js` | Last cohort-local completion date for each scheduled hub post, preventing restart duplicates independently per hub. |
+| `inter_hub_contest_v1_<guildId>` | `inter-hub-contests.js` | One current contest definition/status, eligible hub keys, visible rules/deliverable/criteria, channel/card IDs, deadline, and leaderboard ID. No student answer data. |
+| `inter_hub_entries_v1_<guildId>_<contestId>` | `inter-hub-contests.js` | Bounded index of at most 150 Discord IDs with an attempt in one contest; private supervisor context only. |
+| `inter_hub_entry_v1_<guildId>_<contestId>_<discordId>` | `inter-hub-contests.js` | One private immutable-at-submission answer, individualized quiz prompt/ideal answer when used, hub attribution, timestamps, automatic score/feedback, and manual score override/audit fields. |
+| `ob_<guildId>_user_<userId>` | `onboarding.js`, `intake-role-recovery.js` | Discord-ID-keyed role profile plus durable `roleSyncPending`. Intake sets it before assignment; it clears only after profile and verified status roles succeed with no newer answer revision. Recovery runs at readiness and every five minutes for at most 25 pending IDs per guild. |
 | `ob_<guildId>_rules_message` | `onboarding.js` | Official rules Discord message ID. |
 | `ob_<guildId>_panel_message` | `onboarding.js` | Persistent welcome-panel message ID. |
 | `ob_<guildId>_role_reminder_v1` | `onboarding.js` | One pending role-profile follow-up `{channelId,dueAt,createdAt}`. Startup restores the timer; completion or a clean repair clears it. |
@@ -302,7 +330,7 @@ The backend `setState/getstate/getstates` facility is used as a key-value store.
 | `dawn_checkins_v1_<guildId>_<weekStart>` | `dawn-discipline.js` | IDs counted by the finished-window batch, persisted once at review time rather than once per message. |
 | `dawn_config_v1_<guildId>` | `dawn-discipline.js` | Canonical normal-text channel ID plus archived legacy Forum/Media channel IDs used only for bounded history recovery. |
 | `attendance_warning_state_v1_<guildId>` | `activity-automation.js`, `warning-controls.js`, `exclude.js` | Per-student warning count, consumed absence dates, shared baseline metadata, warning-driven inactive source, evaluated attendance date, and the separate date on which a warning was issued. Every run consumes at most one new pair; reruns cannot reuse dates. `!warnings start` safely rebases evidence; `!warnings undo` removes only the latest incident. Reactivation or `!warnings reset` clears the record. |
-| `post_attendance_followup_v1_<guildId>` | `formcontrol.js`, `activity-automation.js` | Durable report date, due time, attempt count, and warning/mailer stage completion. It re-arms the ten-minute follow-up after restart and becomes `completed` only after every enabled stage finishes or the report date is confirmed non-working/warm-up. |
+| `post_attendance_followup_v1_<guildId>` | `formcontrol.js`, `activity-automation.js` | Durable report date, due time, attempt count, and independent warning/mailer stage completion. It re-arms after restart and becomes `completed` only after every enabled stage finishes or the report date is confirmed non-working/warm-up. Failed checkpoints do not block the other stage; the live process keeps its latest stage state and backs off through six attempts while warning incidents and mail batch keys suppress duplicates. |
 | `student_access_rules_v1_<guildId>` | `student-access.js` | Deduplicated role ID/channel ID/View Channel allow-or-deny rules. IDs are resolved only inside the command guild and reapplied at startup or by `!accessrules apply`. |
 | `cohort_mailer_config_v1_<guildId>` | `mailer.js` | Private To/CC/additional-BCC/reply-to/sender/mentor fields and four editable templates. Student recipients are calculated at send time and are never stored in this state value. |
 | `auto_<guildId>_mailer` | `automations.js`, `mailer.js` | Opt-in automatic mail after a successful attendance report and the subsequent warning classification. Manual preview/confirmed sends remain available while off. |
@@ -318,11 +346,12 @@ scheduled day), plus `weeklyattendance`, `weeklyinterviews`,
 and 3 respectively. They are stored under the guild-namespaced `set_*` pattern,
 so STRIDE can use 10 daily applications without changing EJP.
 
-Additional runtime controls include `rtbrdays`, `rtbrtop`, `weeklytop`,
+Additional runtime controls include `rtbrtop`, `weeklytop`,
 `jobshistory`, technical/communication/discussion question counts and windows,
 workshop slots, leaderboard interval, and each clock key exposed by `!times`.
 Day schedules use `sched_<automationKey>`. An explicit JSON `[]` means every
-day, including the Thursday defaults for both weekly performance and RTBR tasks.
+day. The full weekly performance report defaults to Thursday; interview-led
+RTBR and the final mock-interview catch-up default to Wednesday.
 
 Apps Script Script Properties additionally hold the bound spreadsheet ID,
 configured cohort, enrollment response-tab name, attendance response-tab name,
@@ -365,7 +394,11 @@ Current records may include:
   "gender": "female | male | private",
   "division": "Bangladesh division | Abroad | Other",
   "availability": "full_time | limited | study",
-  "studyStage": "graduated | university_final | university_early | college | school | other",
+  "education": "CSE/Non-Tech/Diploma/SSC/HSC category",
+  "studyStage": "exact university year, diploma semester band, HSC stage, school, master's, graduated, or other",
+  "jobFocus": "remote | onsite | hybrid",
+  "englishLevel": "basic | advanced | expert",
+  "skills": ["validated public skill labels"],
   "rulesAccepted": true,
   "completedAt": "ISO timestamp",
   "updatedAt": "ISO timestamp",
@@ -375,7 +408,9 @@ Current records may include:
 }
 ```
 
-Do not include raw records in public diagnostics.
+Do not include raw records in public diagnostics. Email, phone, and gender are
+private. Education and study status are intentionally disclosed as Discord
+roles after the student selects them in intake or the private fallback.
 
 ## Google Sheet logical tables
 

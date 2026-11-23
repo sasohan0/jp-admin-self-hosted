@@ -12,7 +12,7 @@ const { isOn } = require('./automations');
 const { isScheduledToday } = require('./scheduler');
 const { resolveChannel } = require('./settings');
 const { scheduleAtSetting } = require('./runtime-schedule');
-const { getRoster, isExcluded, syncMembers } = require('./roster');
+const { getRoster, identityCoverage, isExcluded, syncMembers } = require('./roster');
 const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 const {
   absenceCommandQuery,
@@ -62,8 +62,8 @@ function attendanceResponsePolicy(data) {
 }
 
 function rosterIdentityCoverage(syncResult) {
-  const pending = Array.isArray(syncResult?.unmatched) ? syncResult.unmatched : [];
-  return { ready: pending.length === 0, pendingCount: pending.length };
+  const coverage = identityCoverage(syncResult);
+  return { ready: coverage.ready, pendingCount: coverage.pendingCount };
 }
 
 // A same-name active account in both present and absent results is usually a
@@ -699,19 +699,20 @@ async function postAttendance(client, cohort, requestedDate = '') {
     // Bot_Map. Unmatched members stay in private Roster Review and must never
     // enter attendance under a generated email or an empty phone number.
     const rosterSync = await syncMembers(client, cohort, { force: true });
-    const identityCoverage = rosterIdentityCoverage(rosterSync);
-    if (!identityCoverage.ready) {
+    const coverage = identityCoverage(rosterSync);
+    if (!coverage.ready) {
       const admin = await client.channels.fetch(cohort.channels.supervisor).catch(() => null);
       if (admin?.isTextBased()) {
+        const names = coverage.unmatched.slice(0, 30)
+          .map(item => String(item.displayName || item.username || item.discordId || 'unknown member'));
         await admin.send({
           content:
-            `⛔ **Attendance report stopped — ${identityCoverage.pendingCount} current student identity ` +
-            `profile(s) need a real email/phone.** No generated email was accepted and no student was pinged. ` +
-            'Use `!profilecheck`, send/retry the private surveys, then run `!attendance` again.',
+            `⚠️ **Attendance data unavailable for ${coverage.pendingCount} current member(s).** ` +
+            `The verified roster will still be reported; unresolved members are skipped, never guessed or marked absent: ${names.join(', ')}. ` +
+            'Use `!profilecheck` to resolve them.',
           allowedMentions: { parse: [] },
         });
       }
-      return { posted: false, reason: 'incomplete-current-student-identity' };
     }
     const today = new Date().toLocaleDateString('en-CA', { timeZone: cohort.timezone });
     const historic = requestedDate && requestedDate !== today;
@@ -795,7 +796,7 @@ async function postAttendance(client, cohort, requestedDate = '') {
 
     const currentRoster = await getRoster(cohort);
     const reconciled = reconcileAttendanceRoster(data, cohort, currentRoster);
-    const { absent, present, leave } = reconciled;
+    let { absent, present, leave } = reconciled;
     data.interviewsToday = reconciled.interviewsToday;
     if (reconciled.excludedCount) {
       const admin = await client.channels.fetch(cohort.channels.supervisor);
@@ -809,13 +810,14 @@ async function postAttendance(client, cohort, requestedDate = '') {
     if (collisions.length) {
       const admin = await client.channels.fetch(cohort.channels.supervisor);
       const lines = [
-        '⛔ **Public attendance update stopped — duplicate identity review required.**',
-        'A present/approved-leave account and an absent account have the same normalized name. The bot did not guess or ping either account. Mark the duplicate account inactive, then run `!attendance` to edit the existing report.',
+        '⚠️ **Attendance duplicate identity review required.**',
+        'The verified, non-conflicting students were still reported. Ambiguous absent accounts were omitted and not pinged; mark the duplicate account inactive, then run `!attendance` to update the existing report.',
         ...collisions.map(item =>
           `• ${item.present.name}: present/leave ID \`${item.present.discordId || 'missing'}\` · absent ID \`${item.absent.discordId || 'missing'}\``),
       ];
       await admin.send({ content: lines.join('\n').slice(0, 1900), allowedMentions: { parse: [] } });
-      return { posted: false, date: data.date, reason: 'duplicate-identity-review' };
+      const unsafeAbsentIds = new Set(collisions.map(item => String(item.absent.discordId || '')));
+      absent = absent.filter(student => !unsafeAbsentIds.has(String(student.discordId || '')));
     }
 
     // ---------- 1) SUMMARY EMBED ----------
@@ -833,6 +835,16 @@ async function postAttendance(client, cohort, requestedDate = '') {
         ...(data.avgMood
           ? [{ name: '🙂 Avg mood', value: `${data.avgMood}/5`, inline: true }]
           : []),
+        ...(!coverage.ready || data.identityIssues?.length || data.invalidDateRows?.length || collisions.length
+          ? [{
+            name: '⚠️ Data not available / not classified',
+            value: [
+              !coverage.ready ? `${coverage.pendingCount} current Discord profile(s) missing verified contact data` : '',
+              data.identityIssues?.length ? `${data.identityIssues.length} unmatched attendance response(s)` : '',
+              data.invalidDateRows?.length ? `${data.invalidDateRows.length} response row(s) with unusable Timestamp` : '',
+              collisions.length ? `${collisions.length} ambiguous duplicate account(s)` : '',
+            ].filter(Boolean).join(' · ').slice(0, 1024),
+          }] : []),
         ...splitField('Present today', presentNames),
         ...(data.interviewsToday && data.interviewsToday.length
           ? splitField('🎯 Faced interviews today', data.interviewsToday.map(n => `• ${n}`).join('\n'))
