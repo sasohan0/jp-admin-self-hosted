@@ -5,9 +5,10 @@
 const { cohorts } = require('./config');
 const { runQuotaTask } = require('./quota-queue');
 const { scheduleAtSettingEveryDay } = require('./runtime-schedule');
-const { backfillInterviewHistory } = require('./interview');
+const { backfillInterviewHistory, interviewRecoveryIssues } = require('./interview');
 const { backfillHistory: backfillOutreachHistory } = require('./outreach');
-const { rosterForBackfill } = require('./roster');
+const { getRoster, rosterForBackfill } = require('./roster');
+const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 
 async function notifyAdmin(client, cohort, text) {
   const channel = await client.channels.fetch(cohort.channels.supervisor).catch(() => null);
@@ -40,6 +41,7 @@ async function reconcileActivities(client, cohort) {
       maxMessages: 1000,
       rosterState,
     });
+    failures.push(...interviewRecoveryIssues(results.interviews).map(issue => `interviews: ${issue}`));
   } catch (error) {
     failures.push(`interviews: ${String(error.message).slice(0, 220)}`);
   }
@@ -67,6 +69,30 @@ async function reconcileActivities(client, cohort) {
   return { results, failures };
 }
 
+async function recoverInterviewTemplateUpdates(client, cohort) {
+  const key = `interview_template_recovery_v1_${cohort.guildId}`;
+  const receipt = await appsScriptGet(cohort, { action: 'getstate', k: key }, { label: 'Interview recovery checkpoint' });
+  if (receipt.value) return;
+
+  const roster = await getRoster(cohort, true);
+  const result = await backfillInterviewHistory(client, cohort, {
+    days: 7,
+    maxMessages: 150,
+    rosterState: { roster, refreshed: true },
+  });
+  const issues = interviewRecoveryIssues(result);
+  if (issues.length) {
+    await notifyAdmin(client, cohort, `⚠️ **Interview recovery** added ${result.created} event(s).\n${issues.join('\n')}\nUse \`!backfillinterviews 7 days\` to retry privately.`);
+  } else {
+    await appsScriptPost(cohort, {
+      action: 'setState',
+      k: key,
+      v: JSON.stringify({ completedAt: new Date().toISOString(), added: result.created, updated: result.updated }),
+    }, { idempotent: true, label: 'Interview recovery checkpoint' });
+  }
+  console.log(`[interview-recovery] ${cohort.name}: scanned=${result.messages} added=${result.created} repaired=${result.updated} issues=${issues.length}`);
+}
+
 module.exports = function registerActivityReconciliation(client) {
   for (const cohort of cohorts) {
     scheduleAtSettingEveryDay(
@@ -78,6 +104,13 @@ module.exports = function registerActivityReconciliation(client) {
         () => reconcileActivities(client, cohort),
       ),
     );
+    if (cohort.channels.interviewUpdates) {
+      const recovery = setTimeout(() => {
+        void runQuotaTask(`interview-template-recovery:${cohort.guildId}`, () => recoverInterviewTemplateUpdates(client, cohort))
+          .catch(error => console.error(`[interview-recovery] ${cohort.name}:`, error.message));
+      }, 15_000);
+      recovery.unref?.();
+    }
     console.log(`[activity-reconcile] ${cohort.name}: daily calendar-day reconciliation active`);
   }
 };

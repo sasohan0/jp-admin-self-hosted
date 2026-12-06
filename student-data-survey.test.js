@@ -44,6 +44,9 @@ test('automatic reconciliation asks each newly unresolved student only once', ()
     { discordId: '3', deliveryStatus: 'SENT' },
     { discordId: '4', deliveryStatus: 'DM BLOCKED' },
     { discordId: '5', deliveryStatus: 'COMPLETED' },
+    { discordId: '6', deliveryStatus: '', intakeState: 'pending' },
+    { discordId: '7', deliveryStatus: '', intakeState: 'review' },
+    { discordId: '8', deliveryStatus: '', intakeState: 'complete' },
   ];
   assert.deepEqual(
     selectUndeliveredProfiles(profiles).map(profile => profile.discordId),

@@ -111,7 +111,7 @@ const SECTIONS = [
   ]],
   ['📣 Outreach & jobs', [
     ['!backfilloutreach [N days]', 'Reconcile recent outreach messages; defaults to 3 calendar days, accepts 1-30, and preserves older events'],
-    ['!backfillinterviews [N days]', 'Reconcile recent interview messages; defaults to 3 calendar days, accepts 1-30, and preserves older events'],
+    ['!backfillinterviews [N days]', 'Recover interview and hiring-assessment updates for 1–30 days (default 3) and report any remaining gaps privately'],
     ['!outreachcheck', 'Run the scheduled outreach follow-up report now'],
     ['!backfilljobsheets [N days]', 'Import recent tracker links; defaults to 3 calendar days and accepts 1-30'],
     ['!jobscheck [YYYY-MM-DD]', 'Run today or recover one missed dated jobs check'],
@@ -193,12 +193,12 @@ const SECTIONS = [
   ['🆕 New cohort', [
     ['/setup or !setup', 'Open guided setup; self-hosted owner recovery is automatic'],
     ['!cohorts', 'Private add/update/transfer-control/retire panel; shows each cohort registry key'],
-    ['!cohorts control <replacement-key>', 'Preview and confirm transfer of protection to another active cohort; wait for restart before retiring the former control cohort'],
+    ['!cohorts control <replacement-key>', 'Prepare the registry and wake schedule on an active cohort. Follow the Render cutover instructions before retiring the old host.'],
     ['!cohorts unprotect <current-key> <replacement-key>', 'Explicit control-transfer alias; keeps the original shared registry/wake backend and requires confirmation'],
     ['!cohorts retire <key>', 'Preview and confirm retirement of an unprotected cohort; preserves its server, Sheet and history'],
     ['!backend / !backend help', 'View/edit uptime; dated `override ... always|HH:MM-HH:MM` keeps special dates online without changing the regular schedule'],
     ['!supervisor list|add @user|remove @user', 'Manage this server’s supervisors, private permissions, and roster exclusion'],
-    ['!intake status|enable [slug]|disable|link', 'Control the secure pre-entry Discord OAuth portal and share its cohort-specific link'],
+    ['!intake status|enable [slug]|disable|link|retry <Discord ID>', 'Manage the intake portal or recover a saved intake profile for a current member'],
     ['!setupcohortsheet [Sheet URL]', 'One-command required Sheet/tab/trigger setup'],
     ['!formtemplate', 'Show editable/saved form-template commands (use in #bot-admin)'],
     ['!formtemplate show enrollment|attendance', 'Review every working-template question and choice'],

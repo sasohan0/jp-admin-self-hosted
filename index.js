@@ -11,6 +11,7 @@ const { setupAttendance } = require('./attendance');
 const { loadManagedCohortsWithRetry } = require('./managed-cohorts');
 const { setAppHandler, setHealthProvider, startKeepAlive } = require('./keepalive');
 const { runtimeHealth } = require('./runtime-health');
+const { appsScriptGet } = require('./apps-script-api');
 
 function validateRuntimeConfig() {
   const errors = [];
@@ -36,7 +37,14 @@ async function initializeReadyFeatures(client) {
   client.__jpReadyFeaturesStarted = true;
   try {
     console.log(`✅ Logged in as ${client.user.tag}`);
-    await discoverChannels(client);
+    const discovery = await discoverChannels(client);
+    if (discovery.unreachable) throw new Error('One or more configured Discord cohorts could not be discovered');
+  } catch (error) {
+    client.__jpReadyFeaturesStarted = false;
+    runtimeHealth.update({ features: { status: 'channel_discovery_pending' } });
+    throw error;
+  }
+  try {
     setupAttendance(client);
     require('./questions')(client);
     require('./jobs')(client);
@@ -46,21 +54,46 @@ async function initializeReadyFeatures(client) {
     require('./rtbr')(client);
     require('./resources')(client);
     require('./activity-reconciliation')(client);
+    client.__jpReadyFeaturesRegistered = true;
   } catch (error) {
-    client.__jpReadyFeaturesStarted = false;
+    runtimeHealth.update({ features: { status: 'feature_initialization_failed' } });
+    // A module may have registered some handlers before throwing. A clean
+    // process restart is safer than registering them a second time.
     throw error;
   }
+}
+
+async function probeFeatureBackends(client) {
+  if (!client.__jpReadyFeaturesRegistered || !client.isReady()) return;
+  const outcomes = await Promise.allSettled(cohorts.map(cohort => appsScriptGet(cohort, {
+    action: 'getstate', k: 'runtime_readiness_check',
+  }, { attempts: 1, timeoutMs: 8000, label: 'Runtime backend probe' })));
+  const unavailable = outcomes.filter(result => result.status !== 'fulfilled' || typeof result.value?.value !== 'string').length;
+  client.__jpBackendFailures = unavailable ? (client.__jpBackendFailures || 0) + 1 : 0;
+  // Keep an already healthy service ready through one transient probe error.
+  if (unavailable && client.__jpBackendFailures === 1 && runtimeHealth.snapshot().features?.status === 'ready') return;
+  runtimeHealth.update({ features: { status: unavailable ? 'backend_checks_pending' : 'ready', cohorts: outcomes.length, unavailable } });
 }
 
 function registerClient(client) {
   if (client.__jpFeatureHandlersRegistered) return;
   client.__jpFeatureHandlersRegistered = true;
-  if (client.isReady?.()) {
-    initializeReadyFeatures(client).catch(error => console.error('[ready] Feature initialization failed:', error.message));
-  } else {
-    client.once('clientReady', () => initializeReadyFeatures(client)
-      .catch(error => console.error('[ready] Feature initialization failed:', error.message)));
-  }
+  runtimeHealth.update({ features: { status: 'features_starting' } });
+  let reconciling = false;
+  const reconcileFeatures = async () => {
+    if (!client.isReady() || reconciling) return;
+    reconciling = true;
+    try {
+      await initializeReadyFeatures(client);
+      await probeFeatureBackends(client);
+    } catch (error) {
+      console.error('[ready] Feature initialization failed:', error.message);
+    } finally { reconciling = false; }
+  };
+  client.on('clientReady', reconcileFeatures);
+  if (client.isReady?.()) void reconcileFeatures();
+  const featureMonitor = setInterval(reconcileFeatures, 60_000);
+  featureMonitor.unref?.();
 
   registerReporter(client);
   require('./sync-command')(client);
@@ -132,6 +165,7 @@ async function main() {
   }
   const managed = await loadManagedCohortsWithRetry({
     onRetry(error, state) {
+      runtimeHealth.update({ issue: 'registry_retrying' });
       console.error(
         `[startup] Managed registry temporarily unavailable after attempt ${state.attempt}; ` +
         `retrying in ${Math.round(state.retryDelayMs / 1000)} seconds: ${error.message}`,
@@ -139,7 +173,7 @@ async function main() {
     },
   });
   validateRuntimeConfig();
-  runtimeHealth.update({ phase: 'configuring' });
+  runtimeHealth.update({ phase: 'configuring', issue: null });
 
   const client = new Client({
     intents: [
@@ -231,7 +265,9 @@ setHealthProvider(() => runtimeHealth.snapshot());
 startKeepAlive();
 main().catch(err => {
   console.error('[startup] Bot did not connect:', err.message);
-  runtimeHealth.update({ phase: 'startup_failed', issue: 'startup_failed' });
+  const issue = runtimeHealth.snapshot().phase === 'loading_registry' && process.env.COHORT_CONTROL_KEY
+    ? 'registry_startup_failed' : 'startup_failed';
+  runtimeHealth.update({ phase: 'startup_failed', issue });
   process.exitCode = 1;
 });
 

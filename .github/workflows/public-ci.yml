@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,3 +26,11 @@ jobs:
           while IFS= read -r file; do
             node --check "$file"
           done < <(find . -path ./node_modules -prune -o -name '*.js' -type f -print)
+      - name: Build sanitized public package
+        if: ${{ hashFiles('scripts/build-public-repo.ps1') != '' }}
+        shell: pwsh
+        run: ./scripts/build-public-repo.ps1 -Destination dist/ci-public
+      - name: Test fresh self-hosted install
+        if: ${{ hashFiles('scripts/build-public-repo.ps1') != '' }}
+        working-directory: dist/ci-public
+        run: npm ci && npm test

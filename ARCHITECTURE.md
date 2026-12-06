@@ -42,6 +42,16 @@ enrollment template, and saves one structured `Intake Responses` row before it
 uses Discord's `guilds.join` grant. Only after Discord admission succeeds does
 it call the existing active-profile pipeline. A saved application alone never
 activates a student or creates attendance/job/outreach tracking rows.
+Intake v66 keeps saved answers separate from verified identity. Unresolved intake
+rows cannot be used by automatic roster matching. A guild-and-Discord-ID marker
+records pending, completed and mentor-review states so join handlers and stale
+profile buttons do not send students back through the same contact form. Local
+and international Bangladeshi mobile formats compare as one identity. A genuine
+conflict is reviewed privately without overwriting an existing profile.
+The activation worker retries pending Discord-ID-bound intake for current
+members only. Public readiness distinguishes the Discord gateway from
+feature registration and backend checks. RTBR, the weekly report, and daily
+progress save their run checkpoints by guild and task in Apps Script state.
 Configured supervisors are an explicit exception to profile activation: their
 portal smoke tests are stored and pass through the idempotent admission call,
 but never call the student-profile pipeline.
@@ -127,16 +137,16 @@ validation failure stops Discord login rather than silently reactivating an
 environment-retired cohort.
 
 The version-2 registry document separates its protected active `controlKey` from
-the immutable bootstrap backend. `!cohorts control <key>` (also available through
-the panel's Transfer control button) saves an owner-bound, confirmed transfer
-and restarts the service. The former control cohort can then be retired normally.
-Legacy registry arrays retain their original control key. Both the registry and
-global wake schedule continue using the original bootstrap Apps Script, even
-when its Discord cohort is retired; its deployment, credentials, and monitor
-must remain available. Only command authority and source-cohort behavior move to
-the new control guild. One atomic document stores membership and control identity;
-further writes are blocked until restart, and invalid/missing control membership
-fails closed. This requires no Apps Script source update or Render variable edit.
+the bootstrap backend pinned by the running Render environment. `!cohorts control
+<key>` and the Transfer control button stage a verified copy of the registry and
+wake schedule on the receiving cohort. After verification the source document
+records a `handoff` marker. The old process can finish serving current cohorts,
+but registry and global schedule writes are blocked, and startup on the old
+anchor fails closed. The operator saves the new anchor in Render and verifies
+the restart before retiring the former host. No Apps Script API changes are
+needed. The receiving deployment must already contain the uptime monitor code.
+Legacy registry arrays and disabled bootstrap anchors are still readable for
+migration. Only explicit first-time initialization can seed an empty registry.
 
 There is no unified bot-admin channel or shared cohort command context. Every
 server keeps its own configured `#bot-admin`, supervisors, channels, forms,

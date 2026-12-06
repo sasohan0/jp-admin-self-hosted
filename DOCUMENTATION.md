@@ -1,17 +1,31 @@
 # JP ADMIN — EJP Mentorship Bot Documentation
 
-**Version:** v3.39 (bot) / v65 expected by `!doctor` (Apps Script; frozen EJP-13 remains v55) · **Updated:** October 2026
+**Version:** v3.39 (bot) / v67 expected by `!doctor` (Apps Script; frozen EJP-13 remains v55)
 
 Intake profile and Active/Inactive roles synchronize immediately; a durable
 pending flag retries failures at readiness and every five minutes. New identity
 rows start white, while deliberate existing restrictions remain authoritative.
+The intake portal tells students whether their answers were saved, whether they
+joined Discord, and whether a mentor needs to review their details. Students
+whose contact profile came from intake can continue to the rules. Missing role
+answers can be collected separately without another contact form.
+The bot retries saved contact profiles for students who are already members.
+Mentors can run `!intake retry <Discord ID>` in private `#bot-admin` to try one
+immediately. Contact conflicts still require private verification.
 
-To retire a protected ended cohort, run `!cohorts control <replacement-key>` in
-private bot-admin, confirm, wait for restart, then `!cohorts retire <ended-key>`
-and confirm. The panel provides Transfer control and Retire cohort buttons.
-The unprotect alias requires both old and replacement keys. Keep the original
-bootstrap Apps Script/monitor and Render variables; they still host the shared
-registry and wake schedule. Retirement preserves all server and Sheet data.
+Wednesday RTBR publishes with the activity and interview scores available at
+publication time. Pending interviews are labeled and contribute no interview
+points. After adding scores, `!rtbr` recalculates and edits the same weekly
+board. Only positively scored students in the published Top 10 qualify for
+the referral role.
+
+To retire the registry host or protected cohort, run `!cohorts control <replacement-key>`
+in private bot-admin and confirm. The bot prepares the registry, schedule and
+wake trigger in the replacement Apps Script. Follow the displayed Render
+environment instructions and verify the new host in `!cohorts`, then run
+`!cohorts retire <ended-key>` and confirm. The panel provides both buttons.
+The unprotect alias requires both old and replacement keys. Retirement
+preserves all server and Sheet data.
 `!restorerolesfromintake ID|all` also repairs verified status and applies
 available answers when other role answers are missing.
 
@@ -324,3 +338,6 @@ an authorized supervisor can run private `!cohorts` to add, update, or retire
 later cohorts. The bot validates the new Discord installation and Apps Script
 backend, saves the registry in protected STRIDE Apps Script state, and restarts
 the one service. Ordinary commands and all student data remain server-specific.
+An ended cohort's bootstrap entry may use `enabled:false` while its original
+Apps Script continues to host registry and wake state. Missing saved state
+pauses Discord startup until the registry is restored.

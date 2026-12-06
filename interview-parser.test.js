@@ -70,3 +70,34 @@ Remote / onsite: N/A
 Current stage / result: N/A
   `), []);
 });
+
+test('parses Markdown interview updates and labeled hiring-assessment invitations', () => {
+  const events = parseInterviewAnnouncements(`
+### Interview / Job Update – Serial 1
+- **Company:** Aurora
+- **Position:** Frontend Developer
+- **Assessment Date:** December 9
+- **Assessment Type:** Online assessment
+- **Current Stage / Result:** Invited, pending
+
+### Interview / Job Update – Serial 2
+> **Company and position:** Nimbus — Developer
+> **Interview date and time：** December 11, 5 PM
+> **Remote / onsite:** Online
+`);
+  assert.deepEqual(events, [
+    { company: 'Aurora', role: 'Frontend Developer', date: 'December 9', time: '', location: '', kind: 'assessment' },
+    { company: 'Nimbus', role: 'Developer', date: 'December 11, 5 PM', time: '', location: 'Online' },
+  ]);
+  assert.equal(parseInterviewAnnouncements('I got invited to an online assessment for an internship.')[0].kind, 'assessment');
+});
+
+test('does not treat an assessment result or canceled interview as new activity', () => {
+  for (const post of [
+    'Online assessment result: I failed.',
+    'Interview was canceled today. Company: Aurora',
+    'No interview today',
+    'Congrats on getting an online assessment!',
+    '### Interview / Job Update\n- **Company:** N/A\n- **Assessment Date:** N/A',
+  ]) assert.deepEqual(parseInterviewAnnouncements(post), []);
+});

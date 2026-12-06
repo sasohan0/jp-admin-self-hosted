@@ -54,6 +54,20 @@ function dateKey(date, timezone) {
   return date.toLocaleDateString('en-CA', { timeZone: timezone });
 }
 
+function interviewEvents(interviews, fallbackDetails = '') {
+  return interviews.slice(0, 10).map((interview, eventIndex) => ({
+    eventIndex,
+    company: interview.company || '',
+    role: interview.role || '',
+    interviewDate: interview.date || '',
+    details: [
+      interview.kind === 'assessment' ? 'Hiring assessment' : '',
+      interview.time,
+      interview.location,
+    ].filter(Boolean).join(' | ') || fallbackDetails,
+  }));
+}
+
 async function postBackend(cohort, body, tries = 5) {
   return appsScriptPost(cohort, body, {
     attempts: tries,
@@ -76,7 +90,7 @@ async function processInterviewMessage(msg) {
   const interviewChannelId = await resolveChannel(
     cohort, 'channel_interview', cohort.channels.interviewUpdates);
   if (msg.channelId !== interviewChannelId) return;
-  if (msg.content.startsWith('!') || msg.content.trim().length < 15) return;
+  if (msg.content.trim().startsWith('!') || !msg.content.trim()) return;
 
   const deterministic = parseInterviewAnnouncements(msg.content);
   let roster = await getRoster(cohort);
@@ -93,7 +107,7 @@ async function processInterviewMessage(msg) {
       cohort,
       `❌ **Interview event could not be linked:** ${msg.url || `message ${msg.id}`} · member ID \`${msg.author.id}\`. Run \`!profilecheck\` and retry the message after roster repair.`,
     );
-    return;
+    return false;
   }
 
   let result = null;
@@ -105,6 +119,7 @@ async function processInterviewMessage(msg) {
       ]);
     } catch (err) {
       console.error('[interview] AI classification failed; no deterministic event found:', err.message);
+      return false;
     }
   }
 
@@ -136,13 +151,7 @@ async function processInterviewMessage(msg) {
         date: dateKey(new Date(msg.createdTimestamp || Date.now()), cohort.timezone),
         messageId: msg.id || '',
         messageUrl: msg.url || '',
-        interviews: interviews.slice(0, 10).map((interview, eventIndex) => ({
-          eventIndex,
-          company: interview.company || '',
-          role: interview.role || result?.role || '',
-          interviewDate: interview.date || '',
-          details: [interview.time, interview.location].filter(Boolean).join(' | ') || msg.content.slice(0, 500),
-        })),
+        interviews: interviewEvents(interviews, msg.content.slice(0, 500)),
       });
     } catch (err) {
       console.error('[interview] log failed:', err.message);
@@ -151,7 +160,7 @@ async function processInterviewMessage(msg) {
         cohort,
         `❌ **Interview event was not saved:** ${msg.url || `message ${msg.id}`} · member ID \`${msg.author.id}\` · ${String(err.message).slice(0, 250)}`,
       );
-      return;
+      return false;
     }
   }
 
@@ -215,12 +224,14 @@ async function processInterviewMessage(msg) {
 
 async function fetchInterviewHistory(channel, maxMessages, window) {
   const messages = [];
+  let scanned = 0;
   let before = '';
   let reachedBeforeWindow = false;
-  while (messages.length < maxMessages) {
-    const limit = Math.min(100, maxMessages - messages.length);
+  while (scanned < maxMessages) {
+    const limit = Math.min(100, maxMessages - scanned);
     const batch = await channel.messages.fetch({ limit, ...(before ? { before } : {}) });
     if (!batch.size) break;
+    scanned += batch.size;
     for (const message of batch.values()) {
       const position = messageWindowPosition(message, window);
       if (position < 0) { reachedBeforeWindow = true; continue; }
@@ -239,7 +250,9 @@ async function backfillInterviewHistory(client, cohort, options = {}) {
   const channelId = options.channel ? '' : await resolveChannel(
     cohort, 'channel_interview', cohort.channels.interviewUpdates);
   const channel = options.channel || await client.channels.fetch(channelId);
-  if (!channel?.isTextBased()) throw new Error('configured interview-update channel is not readable');
+  if (!channel?.isTextBased() || (channel.guildId && channel.guildId !== cohort.guildId)) {
+    throw new Error('configured interview-update channel is not readable in this cohort');
+  }
 
   const rosterState = options.rosterState || await rosterForBackfill(client, cohort);
   const byId = new Map(rosterState.roster.map(student => [student.discordId, student]));
@@ -249,25 +262,17 @@ async function backfillInterviewHistory(client, cohort, options = {}) {
   let unrecognized = 0;
   for (const message of messages) {
     if (message.author?.bot || String(message.content || '').trim().startsWith('!')) continue;
-    const student = byId.get(message.author.id);
-    if (!student) { skippedMembers++; continue; }
     const interviews = parseInterviewAnnouncements(message.content);
     if (!interviews.length) { unrecognized++; continue; }
+    const student = byId.get(message.author?.id);
+    if (!student) { skippedMembers++; continue; }
     entries.push({
       email: student.email,
       name: student.name,
       date: dateKey(new Date(message.createdTimestamp || Date.now()), cohort.timezone),
-      loggedAt: new Date(message.createdTimestamp || Date.now()).toISOString(),
       messageId: message.id,
       messageUrl: message.url || '',
-      interviews: interviews.slice(0, 10).map((interview, eventIndex) => ({
-        eventIndex,
-        company: interview.company || '',
-        role: interview.role || '',
-        interviewDate: interview.date || '',
-        details: [interview.time, interview.location].filter(Boolean).join(' | ') ||
-          String(message.content || '').slice(0, 500),
-      })),
+      interviews: interviewEvents(interviews),
     });
   }
 
@@ -275,24 +280,32 @@ async function backfillInterviewHistory(client, cohort, options = {}) {
   let created = 0;
   let updated = 0;
   let duplicates = 0;
+  const failures = [];
+  let deferred = 0;
   // Use the existing per-message idempotent action so a selected recent
   // window can update only its own source-message rows and matrix dates. The
   // legacy bulk repair action rebuilds/renumbers the full historical matrix,
   // which would violate the command's promise not to touch older records.
-  for (const entry of entries) {
-    const result = await write(cohort, {
-      action: 'logInterviews',
-      guildId: cohort.guildId,
-      email: entry.email,
-      name: entry.name,
-      date: entry.date,
-      messageId: entry.messageId,
-      messageUrl: entry.messageUrl,
-      interviews: entry.interviews,
-    });
-    created += Number(result.created) || 0;
-    updated += Number(result.updated) || 0;
-    duplicates += Number(result.duplicates) || 0;
+  for (const [index, entry] of entries.entries()) {
+    try {
+      const result = await write(cohort, {
+        action: 'logInterviews',
+        guildId: cohort.guildId,
+        ...entry,
+        preserveExistingDetails: true,
+      });
+      created += Number(result.created) || 0;
+      updated += Number(result.updated) || 0;
+      duplicates += Number(result.duplicates) || 0;
+    } catch (error) {
+      failures.push({ messageId: entry.messageId, reason: String(error.message).slice(0, 180) });
+      // Repeated retries during an endpoint-wide outage can monopolize the
+      // cohort's write queue. Leave the current window eligible for recovery.
+      if (error.authorization || error.transient) {
+        deferred = entries.length - index - 1;
+        break;
+      }
+    }
   }
   return {
     messages: messages.length,
@@ -302,9 +315,22 @@ async function backfillInterviewHistory(client, cohort, options = {}) {
     duplicates,
     skippedMembers,
     unrecognized,
+    failures,
+    deferred,
     rosterRefreshed: rosterState.refreshed,
     window,
   };
+}
+
+function interviewRecoveryIssues(result) {
+  const issues = [];
+  if (result.skippedMembers) issues.push(`${result.skippedMembers} recognizable update(s) need a linked Discord profile`);
+  if (result.failures.length) {
+    issues.push(`${result.failures.length} write(s) failed. First affected message ID: \`${result.failures[0].messageId}\``);
+  }
+  if (result.deferred) issues.push(`${result.deferred} write(s) deferred after a backend outage`);
+  if (!result.rosterRefreshed) issues.push('Roster refresh unavailable. Used the saved roster');
+  return issues;
 }
 
 function messageSignature(msg) {
@@ -325,8 +351,7 @@ function enqueueInterviewMessage(msg) {
   const previous = messageQueues.get(key) || Promise.resolve();
   const next = previous.catch(() => {}).then(async () => {
     if (completedSignatures.get(key) === signature) return;
-    await processInterviewMessage(msg);
-    rememberSignature(key, signature);
+    if (await processInterviewMessage(msg) !== false) rememberSignature(key, signature);
   });
   const tracked = next.finally(() => {
     if (messageQueues.get(key) === tracked) messageQueues.delete(key);
@@ -353,8 +378,12 @@ module.exports = function registerInterview(client) {
           `interview-backfill:${cohort.guildId}`,
           () => backfillInterviewHistory(client, cohort, { days: backfillCommand.days }),
         );
+        const issues = interviewRecoveryIssues(result);
         await msg.reply({
-          content: `✅ Interview backfill complete for **${historyWindowLabel(result.window)}**: **${result.messages}** messages scanned · **${result.recognized}** student updates recognized · **${result.created}** event(s) added · **${result.updated}** repaired · **${result.duplicates}** already present · **${result.unrecognized}** non-interview/unrecognized student messages skipped.`,
+          content: [
+            `${issues.length ? '⚠️' : '✅'} Interview backfill for **${historyWindowLabel(result.window)}** · **${result.messages}** messages scanned · **${result.recognized}** student updates linked · **${result.created}** event(s) added · **${result.updated}** repaired · **${result.duplicates}** already present · **${result.unrecognized}** other messages skipped.`,
+            ...issues,
+          ].join('\n'),
           allowedMentions: { parse: [] },
         });
       } catch (error) {
@@ -413,3 +442,4 @@ module.exports.enqueueInterviewMessage = enqueueInterviewMessage;
 module.exports.messageSignature = messageSignature;
 module.exports.processInterviewMessage = processInterviewMessage;
 module.exports.backfillInterviewHistory = backfillInterviewHistory;
+module.exports.interviewRecoveryIssues = interviewRecoveryIssues;

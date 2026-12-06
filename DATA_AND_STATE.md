@@ -1,7 +1,7 @@
 # Data, Environment, and State Contracts
 
 The complete Apps Script source is stored in `Code-v19-FINAL.gs`; its internal
-backend version is now `v65`. This document records the contract shared by that
+backend version is now `v67`. This document records the contract shared by that
 backend and all bot callers. If an action or response changes, update both sides,
 the contract tests, and the deployed Apps Script Web App version.
 
@@ -70,23 +70,23 @@ For Discord-managed add/update/retire, configure these once:
 
 | Variable | Meaning |
 | --- | --- |
-| `COHORT_CONTROL_KEY` | Immutable bootstrap registry/wake backend key and initial protected cohort, normally `stride`; later Discord control transfers are stored in the registry document. |
+| `COHORT_CONTROL_KEY` | Registry/wake backend key for this Render configuration. Update it to the receiving active cohort after `!cohorts control` prepares and verifies the handoff. |
+| `COHORT_REGISTRY_INITIALIZE` | Set to `true` for the first managed setup only, then remove it. Allows initialization only when the anchor is enabled and returns an explicit empty registry. |
 | `RENDER_DEPLOY_HOOK_URL` | Secret deploy hook for this Render service only. Do not use a broad Render API key. |
 
 On first managed startup the bootstrap registry is copied into the control
 cohort's Apps Script state. Later starts use that saved state before Discord
-login. The bootstrap backend remains anchored to its Render URL/key. The protected
-active control cohort can be changed with `!cohorts control <replacement-key>`;
-after its confirmed restart, the former cohort can be retired. Keep the original
-bootstrap Apps Script and Render variables: they still host the registry and wake
-schedule. No currently protected cohort can be removed without a replacement.
+login. `!cohorts control <replacement-key>` prepares a new registry host and
+installs its wake trigger. Update the Render anchor and verify its startup
+before retiring the prior host. A previously retired legacy anchor marked
+`enabled:false` remains readable while its deployment still exists.
 
 Managed registry state accepts the legacy array or a version-2 document
-`{version:2,controlKey,cohorts:[...]}`. A transfer writes membership and protection
-together under the existing `managed_cohort_registry_v1_<bootstrapGuildId>` key.
-Backend credentials remain private. Startup never falls back to stale bootstrap
-membership on an invalid/unreachable saved document. A pending successful write
-blocks other registry changes until the process restarts.
+`{version:2,controlKey,cohorts:[...]}`. A transfer verifies a replacement
+document under `managed_cohort_registry_v1_<replacementGuildId>` then saves a
+`handoff` target key in the source document. This blocks source edits and
+prevents Discord startup on the old Render configuration. A replacement's
+existing nonmatching registry is never overwritten. The documents stay private.
 
 ### Optional schedule/content overrides
 
@@ -190,7 +190,7 @@ base channel map.
 - Callers expect JSON. A persistent HTML/DOCTYPE or `Unexpected token '<'`
   usually means a stale deployment, incorrect Web App access setting, or an
   archived/wrong `/exec` URL; a one-off occurrence can be a Google edge error.
-- `doctor.js` expects backend health version `v65` (the intentionally frozen EJP-13 exception remains v55).
+- `doctor.js` expects backend health version `v67` (the intentionally frozen EJP-13 exception remains v55).
 - API executions open the explicitly stored `JP_SPREADSHEET_ID`; they do not
   depend on an active editor spreadsheet in Web App requests.
 - Enrollment and attendance response-tab names are stored separately so copied
@@ -306,6 +306,8 @@ The backend `setState/getstate/getstates` facility is used as a key-value store.
 | `inter_hub_contest_v1_<guildId>` | `inter-hub-contests.js` | One current contest definition/status, eligible hub keys, visible rules/deliverable/criteria, channel/card IDs, deadline, and leaderboard ID. No student answer data. |
 | `inter_hub_entries_v1_<guildId>_<contestId>` | `inter-hub-contests.js` | Bounded index of at most 150 Discord IDs with an attempt in one contest; private supervisor context only. |
 | `inter_hub_entry_v1_<guildId>_<contestId>_<discordId>` | `inter-hub-contests.js` | One private immutable-at-submission answer, individualized quiz prompt/ideal answer when used, hub attribution, timestamps, automatic score/feedback, and manual score override/audit fields. |
+| `intake_join_v1_<guildId>_<discordId>` | OAuth intake and private survey | Submission ID, timestamp and processing state only. The portal checkpoints through `updateIntakeApplicationStatus`, and `missingprofiles` exposes the state alongside missing fields so survey delivery can skip saved intake. |
+| `schedule_run_v1_<guildId>_<task>` | `runtime-schedule.js` | Most recent cohort-local date and state (`running`, `failed`, or `done`) for checkpointed reports. `!doctor schedules` reads the private summary. |
 | `ob_<guildId>_user_<userId>` | `onboarding.js`, `intake-role-recovery.js` | Discord-ID-keyed role profile plus durable `roleSyncPending`. Intake sets it before assignment; it clears only after profile and verified status roles succeed with no newer answer revision. Recovery runs at readiness and every five minutes for at most 25 pending IDs per guild. |
 | `ob_<guildId>_rules_message` | `onboarding.js` | Official rules Discord message ID. |
 | `ob_<guildId>_panel_message` | `onboarding.js` | Persistent welcome-panel message ID. |
@@ -439,7 +441,7 @@ requirements are defined by Apps Script, not this repository.
 | `Job_Sheets` | One identity row for every active Discord student plus any saved tracker Sheet ID/GID. Blank Sheet ID/GID means the member has not linked a tracker; `DEFAULT` means a posted link omitted `gid`. Nightly and private audits inspect up to 30 public tabs, preserve explicit GIDs, and report both total application rows and requested-date counts. |
 | `Jobs_Daily` | Dated application counts and streak inputs: Date, Email, Count, Name; one authoritative row per date+email. Existing rows are retained and names are backfilled during setup. Counts from a date-less tracker are labeled as snapshot estimates in Discord before being saved. |
 | `Outreach_Daily` | One durable dated row per recorded outreach message: Date, Email, Discord Message ID, source URL, and logged time. Message ID makes live retries and backfills idempotent. Existing-mode matrix setup aggregates these rows into student/date counts. |
-| `Interview_Log` | Interview events: logged date, email/name/company, per-student serial, interview date, role, details, Discord URL, logged timestamp, immutable Discord message ID, and zero-based event index. The backend bulk-upserts one Discord message under one lock; embed updates, retries, and real edits cannot append duplicate events. Existing history is retained and serialized during setup. |
+| `Interview_Log` | Interview updates and labeled hiring assessments. Discord message ID and event index identify each event. A history recovery can fill fields without clearing earlier details when the message leaves those fields blank. |
 | `Workshop_Attendance` | Date/slot/student attendance. |
 | `Resumes` | Latest resume message pointers. |
 | `Projects` | Project links/summaries used by matching. |

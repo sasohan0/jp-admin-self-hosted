@@ -21,7 +21,7 @@ const { getSetupDate } = require('./state');
 const { getIntakeSettings, portalBaseUrl, portalConfigProblems, validateIntakeBackend } = require('./intake-settings');
 const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 
-const EXPECTED_VERSION = 'v65';
+const EXPECTED_VERSION = 'v67';
 function expectedVersion(cohort) {
   // EJP-13 is intentionally closing and must not be redeployed for this role
   // rollout. Its v55 backend remains a supported frozen exception.
@@ -123,6 +123,7 @@ const CHECKS = {
     return formatRosterDoctor(roster, review);
   },
   async schedules(cohort) {
+    const { getScheduledRunJournal } = require('./runtime-schedule');
     const { DEFAULT_DAYS, SCHEDULE_KEYS, formatDays, getScheduleRaw, isScheduledToday } = require('./scheduler');
     const { formatDays: formatCalendarDays, getCalendarDay, loadWorkCalendar } = require('./work-calendar');
     const today = new Date().toLocaleString('en-US', { weekday: 'short', timeZone: cohort.timezone });
@@ -136,7 +137,9 @@ const CHECKS = {
         lines.push(`\`${k}\`: ${formatDays(shown)} — ${scheduled ? '✅ runs today' : '⏸ skipped today'}`);
       }
     }
-    return lines.length ? lines.join(' | ') : `every day (no custom schedules set). Today: ${today}`;
+    const journal = await getScheduledRunJournal(cohort);
+    const states = journal.map(entry => `${entry.task}: ${entry.status}${entry.date ? ` (${entry.date})` : ''}`).join(' | ');
+    return [states, lines.length ? lines.join(' | ') : `every day (no custom schedules set). Today: ${today}`].filter(Boolean).join('\n');
   },
 
   async customizations(cohort) {

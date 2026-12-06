@@ -25,7 +25,7 @@ test('complete intake role data skips the fallback questionnaire before rules ac
   };
   assert.equal(isRoleProfileComplete(intakeRecord), true);
   assert.match(source, /accept_rules_public/);
-  assert.match(source, /no second private profile is required/);
+  assert.match(source, /!profileComplete && !hasIntakeContact/);
 });
 
 test('join onboarding waits through a slow intake write before choosing fallback', async () => {

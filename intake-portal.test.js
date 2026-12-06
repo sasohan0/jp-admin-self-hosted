@@ -168,6 +168,58 @@ test('intake backend transport allows slow idempotent Sheet writes', () => {
   assert.match(source, /timeoutMs: BACKEND_REQUEST_TIMEOUT_MS/);
 });
 
+test('intake distinguishes private review, join failure, and unconfirmed storage without exposing backend errors', async () => {
+  const fields = [
+    ['name', 'Your Name', 'text'], ['enrollmentEmail', 'Email', 'email'], ['phone', 'Phone', 'text'],
+    ['region', 'Region', 'text'], ['subregion', 'Area', 'text'],
+  ].map(([key, title, type]) => ({ key, title, type, required: true }));
+  const cases = [
+    { failed: 'submitStudentProfile', code: 'PROFILE_REVIEW', status: 409, text: /Private mentor review needed/, joined: true, saved: true, state: 'review' },
+    { failed: 'submitStudentProfile', status: 503, text: /You’re in Discord/, joined: true, saved: true, state: 'pending' },
+    { failed: 'admit', status: 503, text: /Discord join is pending/, saved: true, state: 'pending' },
+    { failed: 'submitIntakeApplication', status: 503, text: /Submission could not be confirmed/ },
+  ];
+  for (const [index, expected] of cases.entries()) {
+    const cohort = { name: 'TEST', guildId: '123456789012345678' };
+    const backendError = Object.assign(new Error('PRIVATE CONTACT DETAILS'), { applicationCode: expected.code });
+    const statuses = [];
+    const handler = createIntakePortalHandler({
+      env,
+      resolveEnabledCohort: async () => ({ cohort, settings: { enabled: true, slug: 'test' } }),
+      loadTemplatePair: async () => ({ enrollment: { fields } }),
+      exchangeDiscordCode: async () => 'token',
+      fetchDiscordUser: async () => ({ id: `11111111111111111${index}`, username: 'student' }),
+      addGuildMember: async () => {
+        if (expected.failed === 'admit') throw backendError;
+        return { alreadyMember: false };
+      },
+      backendPost: async (_cohort, payload) => {
+        if (payload.action === expected.failed) throw backendError;
+        if (payload.action === 'updateIntakeApplicationStatus') statuses.push(payload);
+        return { saved: true };
+      },
+    });
+    const state = createOAuthState('test', env.INTAKE_SESSION_SECRET);
+    const callback = await invoke(handler, { url: `/intake/oauth/callback?code=mock&state=${state}` });
+    const cookie = callback.headers['Set-Cookie'].split(';')[0];
+    const form = await invoke(handler, { url: '/intake/test/form', cookie });
+    const csrf = form.body.match(/name="csrf" value="([a-f0-9]+)"/)[1];
+    const body = new URLSearchParams({ csrf, consent: 'yes', name: 'Student',
+      enrollmentemail: 'student@example.com', phone: '01700123456', region: 'Dhaka', subregion: 'Mirpur' });
+    const result = await invoke(handler, { method: 'POST', url: '/intake/test/submit', cookie, body: body.toString() });
+    assert.equal(result.status, expected.status);
+    assert.match(result.body, expected.text);
+    assert.doesNotMatch(result.body, /PRIVATE CONTACT DETAILS|student@example\.com/);
+    assert.equal(result.body.includes('Open Discord server'), Boolean(expected.joined));
+    assert.equal(statuses.length, expected.saved ? 1 : 0);
+    assert.equal(statuses[0]?.joinState, expected.state);
+    if (expected.failed === 'admit') {
+      const retainedForm = await invoke(handler, { url: '/intake/test/form', cookie });
+      assert.match(retainedForm.body, /student@example\.com/);
+    }
+  }
+});
+
 test('supervisor intake tests are stored without creating student tracking rows', async () => {
   const calls = [];
   const supervisorId = '688079587728556043';

@@ -2,8 +2,12 @@
 // reads its guild-scoped time from settings, and fires at most once per local
 // calendar day. This lets !time changes apply without restarting Render.
 const cron = require('node-cron');
+const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 
 const fired = new Map();
+const running = new Set();
+const JOURNAL_PREFIX = 'schedule_run_v1_';
+const RETRY_AFTER_MS = 5 * 60 * 1000;
 
 function normalizeTime(value) {
   const match = String(value || '').trim().match(/^(\d{1,2}):(\d{2})$/);
@@ -48,6 +52,7 @@ function dueToken(cohort, taskKey, configuredTime, now = new Date(), options = {
 async function runIfDue(cohort, taskKey, configuredTime, handler, now = new Date(), options = {}) {
   const token = dueToken(cohort, taskKey, configuredTime, now, options);
   if (!token || fired.has(token)) return false;
+  if (options.durable) return runRecorded(cohort, taskKey, token, handler, now, options);
   fired.set(token, Date.now());
   // Bound memory even for a long-lived process.
   if (fired.size > 500) {
@@ -62,6 +67,71 @@ async function runIfDue(cohort, taskKey, configuredTime, handler, now = new Date
     // inside the same minute/day.
     throw error;
   }
+}
+
+function journalPrefix(cohort) {
+  return `${JOURNAL_PREFIX}${cohort.guildId}_`;
+}
+
+function parseJournal(value) {
+  if (!value) return null;
+  const record = JSON.parse(value);
+  if (!record || !['running', 'failed', 'done'].includes(record.status) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(record.date) || !Number.isFinite(record.at)) throw new Error('Invalid scheduled report checkpoint');
+  return record;
+}
+
+async function runRecorded(cohort, taskKey, token, handler, now, options) {
+  const date = localClock(cohort.timezone, now).date;
+  const key = `${journalPrefix(cohort)}${taskKey}`;
+  if (running.has(key)) return false;
+  running.add(key);
+  const load = options.journal?.load || (async () => (await appsScriptGet(cohort, {
+    action: 'getstate', k: key,
+  }, { label: 'Scheduled report checkpoint', attempts: 2 })).value);
+  const save = options.journal?.save || (async value => {
+    const result = await appsScriptPost(cohort, { action: 'setState', k: key, v: value }, {
+      idempotent: true, label: 'Scheduled report checkpoint write', attempts: 2,
+    });
+    if (!result.ok) throw new Error('Scheduled report checkpoint was not confirmed');
+  });
+  try {
+    const existing = parseJournal(await load());
+    if (existing?.date === date) {
+      if (existing.status === 'done' || !options.replaySafe) {
+        fired.set(token, Date.now());
+        return false;
+      }
+      if (now.getTime() - existing.at < RETRY_AFTER_MS) return false;
+    }
+    if (options.eligible && !(await options.eligible())) {
+      fired.set(token, Date.now());
+      return false;
+    }
+    await save(JSON.stringify({ date, status: 'running', at: now.getTime() }));
+    try {
+      await handler();
+    } catch (error) {
+      await save(JSON.stringify({ date, status: 'failed', at: now.getTime() })).catch(() => {});
+      if (!options.replaySafe) fired.set(token, Date.now());
+      throw error;
+    }
+    await save(JSON.stringify({ date, status: 'done', at: now.getTime() }));
+    fired.set(token, Date.now());
+    return true;
+  } finally {
+    running.delete(key);
+    if (fired.size > 500) for (const old of [...fired.keys()].slice(0, 200)) fired.delete(old);
+  }
+}
+
+async function getScheduledRunJournal(cohort) {
+  const prefix = journalPrefix(cohort);
+  const { states } = await appsScriptGet(cohort, { action: 'getstates', prefix }, { label: 'Scheduled report status' });
+  return Object.entries(states || {}).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => {
+    try { return { task: key.slice(prefix.length), ...parseJournal(value) }; }
+    catch { return { task: key.slice(prefix.length), status: 'invalid' }; }
+  });
 }
 
 function scheduleAtSetting(cohort, taskKey, settingKey, handler, options = {}) {
@@ -108,6 +178,7 @@ function scheduleEveryMinute(cohort, taskKey, handler) {
 
 module.exports = {
   dueToken,
+  getScheduledRunJournal,
   localClock,
   normalizeTime,
   runIfDue,

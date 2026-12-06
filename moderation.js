@@ -27,6 +27,7 @@ const CONFIRM_TTL_MS = 15 * 60 * 1000;
 const HISTORY_LIMIT = 20;
 const HISTORY_MAX_BYTES = 8000;
 const pending = new Map();
+const historyWrites = new Map();
 
 function parseTerminateCommand(content) {
   const text = String(content || '').trim();
@@ -174,14 +175,42 @@ async function loadHistory(cohort) {
   } catch { return []; }
 }
 
-async function saveHistory(cohort, record) {
-  const history = await loadHistory(cohort);
+async function writeHistory(cohort, record) {
+  const history = (await loadHistory(cohort)).filter(item => item.id !== record.id);
   history.push(record);
   let saved = history.slice(-HISTORY_LIMIT);
   while (saved.length > 1 && Buffer.byteLength(JSON.stringify(saved), 'utf8') > HISTORY_MAX_BYTES) saved.shift();
   await appsScriptPost(cohort, {
     action: 'setState', k: historyKey(cohort), v: JSON.stringify(saved),
   }, { idempotent: true, label: 'Termination history write' });
+}
+
+function saveHistory(cohort, record) {
+  const key = cohort.guildId;
+  const job = (historyWrites.get(key) || Promise.resolve()).catch(() => {}).then(() => writeHistory(cohort, record));
+  historyWrites.set(key, job);
+  return job.finally(() => { if (historyWrites.get(key) === job) historyWrites.delete(key); });
+}
+
+async function finishTermination({ kick, confirmMembership, rollback, pause, finalize, save }) {
+  try {
+    await kick();
+  } catch (error) {
+    const membership = await confirmMembership();
+    if (membership !== 'removed') {
+      if (membership === 'present') await rollback();
+      await pause();
+      if (membership === 'unknown') throw new Error('Discord removal could not be verified. Inactive status was retained for mentor review.');
+      throw error;
+    }
+  }
+  // After a confirmed kick, message edits and audit writes can fail without
+  // sending the student through the reactivation path.
+  const results = await Promise.allSettled([finalize(), save()]);
+  return {
+    noticesPending: results[0].status === 'rejected' || results[0].value === false,
+    historyPending: results[1].status === 'rejected',
+  };
 }
 
 function pendingButtons(id) {
@@ -227,6 +256,9 @@ async function executeTermination(client, interaction, cohort, request) {
     throw new Error(`Both public announcements could not be verified: ${String(failed?.reason?.message || failed?.reason || 'send failed').slice(0, 250)}`);
   }
   let inactivated = false;
+  const pause = () => Promise.allSettled(notices.map(message => message.edit({
+    embeds: [terminationEmbed(record, 'paused')], allowedMentions: { parse: [] },
+  })));
   try {
     if (!refreshed.wasAlreadyInactive) {
       const status = await setStudentsInactive(cohort, [member.id], {
@@ -239,20 +271,29 @@ async function executeTermination(client, interaction, cohort, request) {
       }
       inactivated = true;
     }
-    await member.kick(`JP ADMIN termination: ${request.reason}`.slice(0, 500));
-    await Promise.all(notices.map(message => message.edit({ embeds: [terminationEmbed(record, 'removed')], allowedMentions: { parse: [] } })));
-    try { await saveHistory(cohort, record); }
-    catch (error) { console.error(`[moderation] ${cohort.name} history save failed:`, error.message); }
-    return record;
   } catch (error) {
-    if (inactivated) {
-      await setStudentsActive(client, cohort, [member.id], { skipSync: true }).catch(rollbackError => {
-        console.error(`[moderation] ${cohort.name} rollback failed:`, rollbackError.message);
-      });
-    }
-    await Promise.all(notices.map(message => message.edit({ embeds: [terminationEmbed(record, 'paused')], allowedMentions: { parse: [] } }).catch(() => {})));
+    await pause();
     throw error;
   }
+  const followup = await finishTermination({
+    kick: () => member.kick(`JP ADMIN termination: ${request.reason}`.slice(0, 500)),
+    confirmMembership: () => guild.members.fetch({ user: member.id, force: true }).then(
+      () => 'present', error => Number(error.code) === 10007 ? 'removed' : 'unknown'),
+    rollback: async () => {
+      if (!inactivated) return;
+      const result = await setStudentsActive(client, cohort, [member.id], { skipSync: true }).catch(() => null);
+      if (!result?.activated?.length) console.error(`[moderation] ${cohort.name} could not verify rollback for ${member.id}`);
+    },
+    pause,
+    finalize: async () => {
+      const edits = await Promise.allSettled(notices.map(message => message.edit({
+        embeds: [terminationEmbed(record, 'removed')], allowedMentions: { parse: [] },
+      })));
+      return edits.every(edit => edit.status === 'fulfilled');
+    },
+    save: () => saveHistory(cohort, { ...record, removedAt: new Date().toISOString() }),
+  });
+  return { ...record, ...followup };
 }
 
 module.exports = function registerModeration(client) {
@@ -344,7 +385,8 @@ module.exports = function registerModeration(client) {
     await interaction.update({ content: 'Rechecking evidence and permissions…', embeds: [], components: [], allowedMentions: { parse: [] } });
     try {
       const record = await executeTermination(client, interaction, cohort, request);
-      await interaction.editReply({ content: `✅ ${record.studentName} was announced, marked inactive with history preserved, and removed from the server.`, components: [], allowedMentions: { parse: [] } });
+      const pending = [record.noticesPending && 'announcement edits', record.historyPending && 'private audit write'].filter(Boolean);
+      await interaction.editReply({ content: `✅ ${record.studentName} was announced, marked inactive, and removed from the server.${pending.length ? ` Mentor follow-up needed for ${pending.join(' and ')}. Audit ID: ${record.id}.` : ''}`, components: [], allowedMentions: { parse: [] } });
     } catch (error) {
       await interaction.editReply({ content: `❌ Termination stopped safely: ${error.message.slice(0, 400)}. If any public pending notice was created, it was changed to “paused.”`, components: [], allowedMentions: { parse: [] } });
     }
@@ -354,6 +396,7 @@ module.exports = function registerModeration(client) {
 module.exports.EVIDENCE_DAYS = EVIDENCE_DAYS;
 module.exports.activeDates = activeDates;
 module.exports.evidenceLines = evidenceLines;
+module.exports.finishTermination = finishTermination;
 module.exports.parseTerminateCommand = parseTerminateCommand;
 module.exports.scheduledKeys = scheduledKeys;
 module.exports.summarizeEvidence = summarizeEvidence;

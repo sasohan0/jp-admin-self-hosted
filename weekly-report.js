@@ -146,13 +146,11 @@ async function postWeeklyReport(client, cohort) {
 module.exports = function registerWeeklyReport(client) {
   for (const cohort of cohorts) {
     scheduleAtSetting(cohort, 'weeklyreport', 'weeklyreporttime', async () => {
-      try {
-        if (!(await isOn(cohort, 'weeklyreport')) ||
-            !(await isScheduledToday(cohort, 'weeklyreport')) || (await isWarmup(cohort))) return;
-        await runQuotaTask(`weekly:${cohort.guildId}`, () => postWeeklyReport(client, cohort));
-      } catch (err) {
-        console.error(`[weekly-report] ${cohort.name} scheduled report failed:`, err.message);
-      }
+      await runQuotaTask(`weekly:${cohort.guildId}`, () => postWeeklyReport(client, cohort));
+    }, {
+      graceMinutes: 60, durable: true,
+      eligible: async () => (await isOn(cohort, 'weeklyreport')) &&
+        (await isScheduledToday(cohort, 'weeklyreport')) && !(await isWarmup(cohort)),
     });
     console.log(`[weekly-report] ${cohort.name}: runtime-configurable schedule active`);
   }

@@ -23,7 +23,7 @@ const EXPECTED_ACTIONS = [
   'closeform', 'createForms', 'fillLocations', 'formstatus', 'getstate',
   'getstates', 'health', 'jobaudit', 'jobsheets', 'listforms', 'logInterview', 'logInterviews', 'performance',
   'logOutreach', 'logScore', 'logWorkshop', 'markHired', 'matchMissing',
-  'missingprofiles', 'nextquestion', 'nextresource', 'openform', 'outreachstatus', 'pipelineaudit', 'roster',
+  'missingprofiles', 'pendingintakeprofiles', 'nextquestion', 'nextresource', 'openform', 'outreachstatus', 'pipelineaudit', 'roster',
   'rosterreview', 'rtbr', 'saveIds', 'saveJobCounts', 'saveJobSheet', 'saveJobSheets',
   'saveJobSnapshots', 'saveDawnAttendance', 'saveDawnMembershipEvent', 'repairDawnAttendance', 'syncDawnMembers', 'syncDiscordRoster',
   'saveProject', 'saveResources', 'saveResume', 'scores', 'setactiveform',
@@ -41,9 +41,9 @@ const EXPECTED_ACTIONS = [
   'markMockInterviewPublished', 'saveWeeklyTop10', 'saveJobTaskOutcome',
 ];
 
-test('Apps Script v65 source parses and exposes every bot API action', () => {
+test('Apps Script v67 source parses and exposes every bot API action', () => {
   assert.doesNotThrow(() => new Function(source));
-  assert.match(source, /const VERSION = 'v65'/);
+  assert.match(source, /const VERSION = 'v67'/);
   assert.match(source, /body\.action === 'saveDawnAttendance'/);
   assert.match(source, /body\.action === 'saveDawnMembershipEvent'/);
   assert.match(source, /body\.action === 'repairDawnAttendance'/);
@@ -466,11 +466,11 @@ test('OAuth intake is append-structured, idempotent, and activates only through 
   assert.match(source, /function updateIntakeApplicationStatus\(/);
   assert.match(source, /Submission ID.*Submitted At.*Admission Status/s);
   assert.match(source, /String\(data\[i\]\[idColumn\].*=== submissionId/s);
-  assert.match(source, /upsertAllDataFromIntake\(profile\)/);
   assert.match(source, /function saveOnboardingFromIntake\(/);
   assert.match(source, /saveOnboardingFromIntake\(body\.guildId, discordId, body\.onboarding \|\| \{\}\)/);
   const intake = extractFunction('submitIntakeApplication');
-  assert.doesNotMatch(intake, /appendToBotMap|upsertActiveIdentityRows|upsertJobSheetRosterRows/);
+  assert.doesNotMatch(intake, /AllData|appendToBotMap|upsertActiveIdentityRows|upsertJobSheetRosterRows/);
+  assert.match(extractFunction('enrollmentIdentityRecords'), /if \(isIntake && !.*SYNCHRONIZED.*continue/);
 });
 
 test('synthetic Discord emails and unusable phones can never become verified student identities', () => {
@@ -513,7 +513,17 @@ test('roster sync captures everyone for review but tracks only verified real-ema
   assert.match(source, /name-only match is not trusted/);
   const submitProfile = extractFunction('submitStudentProfile');
   assert.match(submitProfile, /const legacyRecord = enrollmentIdentityRecords\(\)\.records\.find/);
-  assert.match(submitProfile, /email and phone do not match the existing Sheet record/);
+  assert.match(submitProfile, /phoneMismatch && !linkedEmail/);
+});
+
+test('Bangladeshi mobile formats match without treating foreign numbers as local', () => {
+  const normalize = new Function(`${extractFunction('validStudentProfilePhone')}\n${extractFunction('profilePhoneIdentity')}\nreturn profilePhoneIdentity;`)();
+  for (const value of ['01700-123456', '1700123456', '+880 1700 123456', '008801700123456']) {
+    assert.equal(normalize(value), '8801700123456');
+  }
+  assert.notEqual(normalize('01800123456'), normalize('01700123456'));
+  assert.equal(normalize('+1 415 555 1234'), '14155551234');
+  assert.equal(normalize('123'), '');
 });
 
 test('roster candidate selection never trusts a submitted username without name corroboration', () => {

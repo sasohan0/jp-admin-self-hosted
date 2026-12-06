@@ -19,6 +19,7 @@ const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
 const { onboardingAnswers } = require('./intake-schema');
 const { syncMembers } = require('./roster');
 const { channelSurveyButton } = require('./student-data-survey');
+const { intakeJoinStatus } = require('./intake-profile-flow');
 const {
   MAX_GROUP_SIZE,
   buildFinalGroups,
@@ -503,7 +504,7 @@ function questionnaireContent(record) {
   return lines.join('\n');
 }
 
-function publicComponents(rulesUrl, cohort, record = null) {
+function publicComponents(rulesUrl, cohort, record = null, hasIntakeContact = false) {
   const buttons = [
     new ButtonBuilder().setLabel('Read rules & regulations').setStyle(ButtonStyle.Link).setURL(rulesUrl),
   ];
@@ -518,7 +519,7 @@ function publicComponents(rulesUrl, cohort, record = null) {
   const rows = [new ActionRowBuilder().addComponents(...buttons)];
   // The contact survey is fallback-only. An authenticated intake submission
   // already saved the private profile and should not ask the student again.
-  if (!profileComplete) rows.push(channelSurveyButton(cohort));
+  if (!profileComplete && !hasIntakeContact) rows.push(channelSurveyButton(cohort));
   return rows;
 }
 
@@ -1063,14 +1064,18 @@ module.exports = function registerOnboarding(client) {
       // finishes saving its record. Recheck for up to 24 seconds so a temporary
       // Apps Script lock cannot show successful intake users a redundant form.
       const rulesMessage = await ensureRulesMessage(client, cohort);
-      const record = recordWithAssignedRoles(await waitForRoleProfile(cohort, member.id), member);
+      const [savedRoles, joinStatus] = await Promise.all([
+        waitForRoleProfile(cohort, member.id),
+        intakeJoinStatus(cohort, member.id).catch(() => ''),
+      ]);
+      const record = recordWithAssignedRoles(savedRoles, member);
       const profileComplete = isRoleProfileComplete(record);
       const channel = await client.channels.fetch(cohort.channels.welcome);
       await channel.send({
         content: profileComplete
-          ? `👋 Welcome ${member}! Your intake profile and roles are ready. Please read and accept the rules; no second private profile is required.`
-          : `👋 Welcome ${member}! Please read the rules. Some intake role data is missing, so the private fallback button is available below. Contact details remain private.`,
-        components: publicComponents(rulesMessage.url, cohort, record),
+          ? `👋 Welcome ${member}! Please read and accept the rules. Your role profile is ready.`
+          : `👋 Welcome ${member}! Please read the rules. If you still need any role information, use the private role profile button.`,
+        components: publicComponents(rulesMessage.url, cohort, record, Boolean(joinStatus)),
         allowedMentions: { users: [member.id] },
       });
     } catch (err) { console.error('[onboarding] welcome failed:', err.message); }

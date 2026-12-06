@@ -18,7 +18,9 @@ const {
   MAX_COHORTS,
   buildManagedCohorts,
   controlCohort,
+  prepareRegistryHandoff,
   registryBackend,
+  registryHandoffTarget,
   saveCurrentCohorts,
   serializeCohort,
   validateAppsScriptUrl,
@@ -59,10 +61,14 @@ function resolveCohortTarget(value, entries = cohorts) {
   return matches[0];
 }
 
-function retirePayload(cohort) {
-  if (cohort.registryKey === controlCohort()?.registryKey) {
-    throw new Error(`${cohort.name} is protected. First run \`!cohorts control <replacement-key>\`, confirm, and wait for restart.`);
+function assertRetirable(cohort) {
+  if (cohort.guildId === registryBackend()?.guildId || cohort.guildId === controlCohort()?.guildId) {
+    throw new Error(`${cohort.name} is protected or still hosts the registry. Complete !cohorts control <replacement-key> and verify the Render cutover first.`);
   }
+}
+
+function retirePayload(cohort) {
+  assertRetirable(cohort);
   return {
     content: `Retire **${cohort.name}** from this bot?\nThis stops its bot activity after restart. Its Discord server, Sheet, and Apps Script are preserved.`,
     components: [new ActionRowBuilder().addComponents(
@@ -73,18 +79,27 @@ function retirePayload(cohort) {
   };
 }
 
+function handoffInstructions(target) {
+  const prefix = target.registryKey.toUpperCase();
+  return [
+    `In Render → Environment, keep or add the active ${target.registryKey} entry in COHORT_REGISTRY_JSON with Discord server ID ${target.guildId} and its verified supervisor IDs.`,
+    `Point its API references at the existing private backend credentials (default names ${prefix}_API_URL and ${prefix}_API_KEY). Set COHORT_CONTROL_KEY=${target.registryKey} and leave COHORT_REGISTRY_INITIALIZE unset.`,
+    `Save and deploy. Verify !cohorts shows **${target.name}** as registry host and !backend shows the expected schedule. Retire the former cohort. Verify its retirement restart before archiving its Apps Script.`,
+  ].join('\n');
+}
+
 function transferPayload(target, actorId, guildId) {
   const source = controlCohort();
-  if (!source || source.registryKey === target.registryKey) throw new Error('Choose a different active cohort to receive protection.');
+  if (!source || registryBackend()?.guildId === target.guildId) throw new Error('Choose a different active cohort to host the registry.');
   for (const [id, item] of transferPreviews) if (item.expires <= Date.now()) transferPreviews.delete(id);
   if (transferPreviews.size >= 50) throw new Error('Too many pending transfer previews. Wait for a preview to expire.');
   const nonce = randomBytes(8).toString('hex');
   transferPreviews.set(nonce, { source: source.registryKey, target: target.registryKey, actorId, guildId, expires: Date.now() + TRANSFER_PREVIEW_MS });
   return {
     content: [
-      `Transfer protected control from **${source.name}** to **${target.name}**?`,
-      'The bot will restart. Afterwards use the new control server for `!backend`, and retire the former cohort with `!cohorts retire ' + source.registryKey + '`.',
-      `Keep **${registryBackend().name}**'s original Apps Script deployment and its Render bootstrap variables: they still host the shared registry and wake monitor. No server, Sheet, or student data is deleted.`,
+      `Prepare **${target.name}** to receive protected control and host the registry?`,
+      'The bot will copy and verify the registry and operating schedule, then pause registry and schedule changes until the Render cutover. Cohort activity continues during preparation.',
+      handoffInstructions(target),
     ].join('\n\n'),
     components: [new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`${PREFIX}:control:confirm:${nonce}`).setLabel('Confirm control transfer').setStyle(ButtonStyle.Danger),
@@ -231,6 +246,8 @@ function cohortOptions({ includeControl = true } = {}) {
 
 function panelPayload() {
   const control = controlCohort();
+  const host = registryBackend();
+  const pending = cohorts.find(cohort => cohort.registryKey === registryHandoffTarget());
   const lines = cohorts.map(cohort => {
     const protectedLabel = cohort.registryKey === control?.registryKey ? ' · protected' : '';
     return `• **${cohort.name}** — key \`${cohort.registryKey}\` · server \`${cohort.guildId}\`${protectedLabel}`;
@@ -264,7 +281,8 @@ function panelPayload() {
         '',
         'Each cohort keeps its own server, Sheet, Apps Script, settings, forms, and reports.',
         `The protected cohort (${control?.name || 'not configured'}) cannot be retired until you use **Transfer control** or \`!cohorts control <replacement-key>\`.`,
-        `Keep the original ${registryBackend()?.name || 'bootstrap'} Apps Script and Render bootstrap variables; they host the shared registry/wake monitor even after cohort retirement.`,
+        `Registry and wake host: **${host?.name || 'not configured'}**. Transfer before retiring the host.`,
+        ...(pending ? [`Control transfer to **${pending.name}** is staged.`, handoffInstructions(pending)] : []),
         'Backend URLs and keys are intentionally hidden.',
       ].join('\n'),
       color: 0x5865f2,
@@ -356,9 +374,9 @@ function safeError(err) {
     .slice(0, 1500);
 }
 
-async function saveAndRestart(interaction, entries, successMessage, options = {}) {
+async function saveAndRestart(interaction, entries, successMessage) {
   buildManagedCohorts(entries);
-  await saveCurrentCohorts(entries, options);
+  await saveCurrentCohorts(entries);
   await interaction.editReply({
     content: `${successMessage}\nRestarting JP ADMIN now. It should reconnect within a few minutes.`,
     components: [],
@@ -426,10 +444,9 @@ async function handleUpdateSubmit(interaction, registryKey) {
 
 async function handleRetireConfirm(interaction, registryKey) {
   await interaction.deferUpdate();
-  const control = controlCohort();
-  if (registryKey === control?.registryKey) throw new Error(`${control.name} is the protected control cohort and cannot be retired`);
   const retiring = cohorts.find(item => item.registryKey === registryKey);
   if (!retiring) throw new Error('That cohort is no longer active');
+  assertRetirable(retiring);
   const entries = cohorts.filter(item => item.registryKey !== registryKey).map(serializeCohort);
   await saveAndRestart(
     interaction,
@@ -445,7 +462,6 @@ async function handleTransferConfirm(client, interaction, nonce) {
   });
   const target = cohorts.find(item => item.registryKey === preview.target);
   if (!target) throw new Error('The receiving cohort is no longer active.');
-  validateDeployHookUrl(process.env.RENDER_DEPLOY_HOOK_URL);
   const guild = await validateDiscordGuild(client, target.guildId);
   const channel = await guild.channels.fetch(target.channels.supervisor);
   if (!channel?.isTextBased() || channel.guildId !== target.guildId ||
@@ -453,10 +469,12 @@ async function handleTransferConfirm(client, interaction, nonce) {
     throw new Error('The receiving cohort needs a private configured #bot-admin. Run !repairpermissions there first.');
   }
   await checkBackend(target.appsScriptUrl, target.apiKey);
-  await saveAndRestart(interaction, cohorts.map(serializeCohort),
-    `Protected control transferred to **${target.name}**. After restart, run \`!cohorts retire ${preview.source}\` in a remaining active server's private #bot-admin.`,
-    { controlKey: target.registryKey });
+  await prepareRegistryHandoff(target.registryKey, preview.source);
   transferPreviews.delete(nonce);
+  await interaction.editReply({
+    content: `Registry, schedule and wake trigger prepared for **${target.name}**.\n\n${handoffInstructions(target)}`,
+    components: [], allowedMentions: { parse: [] },
+  });
 }
 
 function supervisorListPayload(cohort) {
@@ -641,7 +659,7 @@ module.exports = function registerCohortManager(client) {
         return;
       }
       if (interaction.isButton() && action === 'control' && phase === 'start') {
-        const options = cohortOptions({ includeControl: false });
+        const options = cohortOptions().filter(option => option.value !== registryBackend()?.registryKey);
         if (!options.length) throw new Error('Another active cohort is required to receive control.');
         await interaction.reply(selectPayload('control', options));
         return;
@@ -663,7 +681,7 @@ module.exports = function registerCohortManager(client) {
         return;
       }
       if (interaction.isButton() && action === 'retire' && phase === 'start') {
-        const options = cohortOptions({ includeControl: false });
+        const options = cohortOptions({ includeControl: false }).filter(option => option.value !== registryBackend()?.registryKey);
         if (!options.length) throw new Error('There is no removable cohort');
         await interaction.reply(selectPayload('retire', options));
         return;

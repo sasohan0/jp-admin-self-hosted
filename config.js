@@ -111,6 +111,10 @@ function parseRegistry() {
   catch { throw new Error('COHORT_REGISTRY_JSON is invalid JSON'); }
   if (!Array.isArray(entries)) throw new Error('COHORT_REGISTRY_JSON must be an array');
 
+  const anchorKey = String(process.env.COHORT_CONTROL_KEY || '').trim().toLowerCase();
+  const anchors = anchorKey ? entries.filter(entry => String(entry?.key || '').trim().toLowerCase() === anchorKey) : [];
+  if (anchors.length > 1) throw new Error('COHORT_CONTROL_KEY matches multiple bootstrap registry entries');
+  const disabledAnchor = anchors[0]?.enabled === false ? anchors[0] : null;
   const enabled = entries.filter(entry => entry?.enabled !== false);
   if (!enabled.length) throw new Error('COHORT_REGISTRY_JSON has no enabled cohorts');
   if (enabled.length > 3) throw new Error('COHORT_REGISTRY_JSON supports at most 3 enabled cohorts');
@@ -118,7 +122,7 @@ function parseRegistry() {
   const names = new Set();
   const guildIds = new Set();
   const keys = new Set();
-  return enabled.map((entry, index) => {
+  const configured = [...enabled, ...(disabledAnchor ? [disabledAnchor] : [])].map((entry, index) => {
     const label = `COHORT_REGISTRY_JSON[${index}]`;
     if (!entry || Array.isArray(entry) || typeof entry !== 'object') {
       throw new Error(`${label} must be an object`);
@@ -135,7 +139,7 @@ function parseRegistry() {
     }
     if (!name) throw new Error(`${label}.name is required`);
     if (!/^\d{15,20}$/.test(guildId)) throw new Error(`${label}.guildId must be a Discord server ID`);
-    if (!supervisorIds.length || !supervisorIds.every(id => /^\d{15,20}$/.test(id))) {
+    if (entry !== disabledAnchor && (!supervisorIds.length || !supervisorIds.every(id => /^\d{15,20}$/.test(id)))) {
       throw new Error(`${label}.supervisorIds must contain Discord user IDs`);
     }
     if (keys.has(registryKey)) throw new Error(`duplicate cohort registry key: ${registryKey}`);
@@ -170,9 +174,14 @@ function parseRegistry() {
       workshopGptUrl: entry.workshopGptUrl,
     });
   });
+  return {
+    cohorts: configured.slice(0, enabled.length),
+    anchor: configured.find(cohort => cohort.registryKey === anchorKey) || null,
+  };
 }
 
-const registryCohorts = parseRegistry();
+const registry = parseRegistry();
+const registryCohorts = registry?.cohorts;
 
 const isolatedCohort = isolatedMode ? cohortDefaults({
   name: process.env.COHORT_NAME || '',
@@ -207,6 +216,7 @@ module.exports = {
   mode,
   installerMode,
   cohorts,
+  registryAnchor: registry?.anchor || null,
   cohortDefaults,
   normalizeJobsCheckCron,
   findCohort,

@@ -56,13 +56,14 @@ test('referral readiness is interview-led, bounded, and applies explicit minimum
   assert.ok(score.activity <= 40);
 });
 
-test('top ranking excludes unassessed students and uses stable measurable tie breakers', () => {
+test('top ranking includes active unassessed students and uses stable measurable tie breakers', () => {
   const targets = { attendance: 5, applications: 25, dailyApplications: 5, jobDays: 5 };
   const ranked = rankWeeklyTopStudents([
     { name: 'No interview', technical: '', interpersonal: '', english: '', attendance: 5, jobs: 50 },
     { name: 'Higher attendance', technical: 8, interpersonal: 8, english: 8, attendance: 5, jobs: 25 },
     { name: 'Lower attendance', technical: 8, interpersonal: 8, english: 8, attendance: 4, jobs: 25 },
   ], targets, 10);
-  assert.deepEqual(ranked.map(item => item.name), ['Higher attendance', 'Lower attendance']);
-  assert.deepEqual(ranked.map(item => item.rank), [1, 2]);
+  assert.deepEqual(ranked.map(item => item.name), ['Higher attendance', 'Lower attendance', 'No interview']);
+  assert.deepEqual(ranked.map(item => item.rank), [1, 2, 3]);
+  assert.equal(ranked[2].interview, null);
 });

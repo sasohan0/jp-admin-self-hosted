@@ -1,18 +1,21 @@
 // Durable cohort registry stored in the configured control cohort's Apps Script
 // state. Environment values anchor shared storage; failed reads never load
 // stale bootstrap membership.
-const { cohortDefaults, cohorts, mode } = require('./config');
+const { cohortDefaults, cohorts, mode, registryAnchor } = require('./config');
 const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
+const { normalizeSchedule } = require('./backend-schedule');
+const { isDeepStrictEqual } = require('node:util');
 
 const STATE_KEY_PREFIX = 'managed_cohort_registry_v1';
 const MAX_COHORTS = 3;
 const MAX_STATE_BYTES = 8500;
 const REQUEST_TIMEOUT_MS = 15000;
 const STARTUP_RETRY_DELAY_MS = 30000;
-// Retiring a Discord cohort must not destroy the registry/wake monitor. Keep
-// the Render bootstrap backend fixed while moving the active control guild.
-const bootstrapCohorts = cohorts.map(cohort => ({ ...cohort, channels: { ...cohort.channels } }));
+// The environment pins storage for this process. Control transfer prepares
+// another active backend before the operator changes that environment.
+const bootstrapBackend = registryAnchor && { ...registryAnchor };
 let activeControlKey = '';
+let pendingHandoff = '';
 let restartPending = false;
 let mutationChain = Promise.resolve();
 
@@ -141,9 +144,11 @@ function controlKey() {
 function registryBackend() {
   const key = cleanText(process.env.COHORT_CONTROL_KEY, 32).toLowerCase();
   if (!key) return null;
-  const backend = bootstrapCohorts.find(item => item.registryKey === key);
-  if (!backend) throw new Error('COHORT_CONTROL_KEY is not present in the bootstrap registry');
-  return backend;
+  if (mode !== 'multi') throw new Error('COHORT_CONTROL_KEY requires COHORT_REGISTRY_JSON mode. Remove it for an intentionally isolated deployment.');
+  if (!bootstrapBackend) {
+    throw new Error('COHORT_CONTROL_KEY is missing from COHORT_REGISTRY_JSON. Restore the original registry backend entry (enabled:false if retired).');
+  }
+  return bootstrapBackend;
 }
 
 function controlCohort() {
@@ -166,7 +171,12 @@ async function readManagedState(control) {
     label: 'Managed registry read',
     timeoutMs: REQUEST_TIMEOUT_MS,
   });
-  return data.value || '';
+  if (typeof data.value !== 'string') {
+    const error = new Error('Managed registry read returned an unexpected response. Check the original Apps Script /exec deployment.');
+    error.transient = true;
+    throw error;
+  }
+  return data.value;
 }
 
 function normalizeRegistryDocument(value, bootstrapKey) {
@@ -179,16 +189,39 @@ function normalizeRegistryDocument(value, bootstrapKey) {
   if (!entries.some(entry => entry.registryKey === controlKey)) {
     throw new Error('Managed registry must retain its protected control cohort; transfer control before retirement');
   }
-  return { version: 2, controlKey, cohorts: entries };
+  const document = { version: 2, controlKey, cohorts: entries };
+  if (!legacy && value.handoff !== undefined) {
+    if (value.handoff === bootstrapKey || !entries.some(entry => entry.registryKey === value.handoff)) {
+      throw new Error('Managed registry transfer target is invalid');
+    }
+    document.handoff = value.handoff;
+  }
+  return document;
 }
 
-async function writeManagedState(control, entries, nextControlKey = controlKey()) {
-  const document = normalizeRegistryDocument({ version: 2, controlKey: nextControlKey, cohorts: entries });
+function verifyAnchorIdentity(document, control) {
+  const anchor = document.cohorts.find(entry => entry.registryKey === control.registryKey);
+  if (anchor && anchor.guildId !== control.guildId) {
+    throw new Error('Managed registry backend key is already reserved for the original bootstrap guild');
+  }
+}
+
+function parseManagedState(raw, control) {
+  let value;
+  try { value = JSON.parse(raw); }
+  catch { throw new Error('Managed registry state is invalid JSON; Discord login stopped to avoid stale cohort routing'); }
+  const document = normalizeRegistryDocument(value, control.registryKey);
+  verifyAnchorIdentity(document, control);
+  return document;
+}
+
+async function writeRegistryDocument(control, document) {
+  verifyAnchorIdentity(document, control);
   const value = JSON.stringify(document);
   if (Buffer.byteLength(value, 'utf8') > MAX_STATE_BYTES) {
     throw new Error('Managed cohort registry is too large to save');
   }
-  await appsScriptPost(control, {
+  const result = await appsScriptPost(control, {
     action: 'setState',
     k: stateKey(control),
     v: value,
@@ -197,25 +230,40 @@ async function writeManagedState(control, entries, nextControlKey = controlKey()
     label: 'Managed registry write',
     timeoutMs: REQUEST_TIMEOUT_MS,
   });
+  if (result.ok !== true) throw new Error('Apps Script did not confirm the managed registry write; verify the saved registry before retrying');
   return document;
+}
+
+function writeManagedState(control, entries, nextControlKey = controlKey()) {
+  return writeRegistryDocument(control, normalizeRegistryDocument({ version: 2, controlKey: nextControlKey, cohorts: entries }, control.registryKey));
 }
 
 async function loadManagedCohorts() {
   const control = registryBackend();
   if (!control) return { enabled: false, source: 'environment', count: cohorts.length };
-  if (mode !== 'multi') throw new Error('COHORT_CONTROL_KEY requires COHORT_REGISTRY_JSON mode');
-
-  const raw = await readManagedState(control);
-  if (!raw) {
-    const seeded = await writeManagedState(control, cohorts.map(serializeCohort));
-    activeControlKey = seeded.controlKey;
-    return { enabled: true, source: 'seeded', count: seeded.cohorts.length };
+  let raw = await readManagedState(control);
+  let source = 'stored';
+  if (raw === '') {
+    const allowInitialize = process.env.COHORT_REGISTRY_INITIALIZE === 'true';
+    if (!allowInitialize || !cohorts.some(cohort => cohort.registryKey === control.registryKey)) {
+      const error = new Error('Managed registry state is missing. Check the original Apps Script deployment and restore the saved registry. Initialize only a new registry with an enabled control cohort.');
+      error.transient = true;
+      throw error;
+    }
+    const seed = await writeManagedState(control, cohorts.map(serializeCohort), control.registryKey);
+    raw = await readManagedState(control);
+    if (raw !== JSON.stringify(seed)) {
+      const error = new Error('Managed registry initialization could not be verified; waiting for the saved registry');
+      error.transient = true;
+      throw error;
+    }
+    source = 'seeded';
   }
 
-  let entries;
-  try { entries = JSON.parse(raw); }
-  catch { throw new Error('Managed registry state is invalid JSON; Discord login stopped to avoid stale cohort routing'); }
-  const document = normalizeRegistryDocument(entries, control.registryKey);
+  const document = parseManagedState(raw, control);
+  if (document.handoff) {
+    throw new Error(`Registry transfer to ${document.handoff} is staged. Set Render COHORT_CONTROL_KEY to the prepared backend before restarting Discord.`);
+  }
   const managed = buildManagedCohorts(document.cohorts);
   const managedAnchor = managed.find(item => item.registryKey === control.registryKey);
 
@@ -226,8 +274,9 @@ async function loadManagedCohorts() {
     managedAnchor.apiKey = control.apiKey;
   }
   activeControlKey = document.controlKey;
+  pendingHandoff = '';
   cohorts.splice(0, cohorts.length, ...managed);
-  return { enabled: true, source: 'stored', count: managed.length };
+  return { enabled: true, source, count: managed.length };
 }
 
 async function loadManagedCohortsWithRetry(options = {}) {
@@ -254,29 +303,111 @@ async function loadManagedCohortsWithRetry(options = {}) {
   throw new Error('Managed cohort registry retry loop ended unexpectedly');
 }
 
-function saveCurrentCohorts(entries, options = {}) {
-  const task = mutationChain.catch(() => {}).then(async () => {
+function runRegistryMutation(work) {
+  const task = mutationChain.catch(() => {}).then(work);
+  mutationChain = task;
+  return task;
+}
+
+function assertRegistryChangesAllowed() {
+  if (pendingHandoff) throw new Error(`Control transfer to ${pendingHandoff} is staged. Finish the Render cutover before changing the registry or backend schedule.`);
+}
+
+function registryHandoffTarget() {
+  return pendingHandoff;
+}
+
+async function readTransferSchedule(cohort) {
+  const { schedule } = await appsScriptGet(cohort, { action: 'renderUptimeSchedule' }, {
+    label: 'Control transfer schedule read', timeoutMs: REQUEST_TIMEOUT_MS,
+  });
+  if (!Array.isArray(schedule?.windows) || !schedule.timezone) {
+    throw new Error('Apps Script did not return an operating schedule for the control transfer');
+  }
+  return normalizeSchedule(schedule);
+}
+
+function prepareRegistryHandoff(targetKey, expectedControlKey) {
+  return runRegistryMutation(async () => {
+    const source = registryBackend();
+    const target = cohorts.find(cohort => cohort.registryKey === targetKey);
+    if (!source || !target || expectedControlKey !== controlKey()) throw new Error('Control or membership changed. Open a new transfer preview.');
+    if (restartPending) throw new Error('Wait for the saved cohort change to restart before preparing a transfer.');
+    if (pendingHandoff && pendingHandoff !== targetKey) assertRegistryChangesAllowed();
+    if (target.guildId === source.guildId || target.appsScriptUrl === source.appsScriptUrl) {
+      throw new Error('The receiving cohort must have its own Apps Script deployment.');
+    }
+
+    const sourceDocument = parseManagedState(await readManagedState(source), source);
+    if (sourceDocument.controlKey !== expectedControlKey ||
+        !sourceDocument.cohorts.some(entry => entry.registryKey === targetKey && entry.guildId === target.guildId &&
+          entry.appsScriptUrl === target.appsScriptUrl && entry.apiKey === target.apiKey)) {
+      throw new Error('The saved control or target backend changed. Restart the bot and open a new transfer preview.');
+    }
+    if (sourceDocument.handoff && sourceDocument.handoff !== targetKey) {
+      throw new Error('Another control transfer is already staged. Complete it in Render first.');
+    }
+    const entries = sourceDocument.cohorts.map(entry => entry.registryKey === source.registryKey
+      ? { ...entry, appsScriptUrl: source.appsScriptUrl, apiKey: source.apiKey } : entry);
+    const targetDocument = normalizeRegistryDocument({ version: 2, controlKey: targetKey, cohorts: entries }, targetKey);
+    const targetRaw = await readManagedState(target);
+    if (targetRaw && !isDeepStrictEqual(parseManagedState(targetRaw, target), targetDocument)) {
+      throw new Error('The receiving Apps Script already holds a different managed registry. Resolve that registry before transferring control.');
+    }
+
+    const schedule = await readTransferSchedule(source);
+    const installed = await appsScriptPost(target, { action: 'setRenderUptimeSchedule', schedule }, {
+      idempotent: true, label: 'Control transfer wake monitor install', timeoutMs: 20000,
+    });
+    if (installed.ok !== true || installed.triggerCount !== 1 ||
+        !isDeepStrictEqual(schedule, await readTransferSchedule(target))) {
+      throw new Error('Could not verify the receiving cohort’s operating schedule and wake trigger');
+    }
+    if (!targetRaw) await writeRegistryDocument(target, targetDocument);
+    if (!isDeepStrictEqual(parseManagedState(await readManagedState(target), target), targetDocument)) {
+      throw new Error('Could not verify the receiving cohort’s saved registry');
+    }
+
+    // Keep the old runtime online, but block edits there until Render moves.
+    // Set the in-process guard even if the first source write times out.
+    pendingHandoff = targetKey;
+    const staged = { ...sourceDocument, handoff: targetKey };
+    if (!sourceDocument.handoff) await writeRegistryDocument(source, staged);
+    if (!isDeepStrictEqual(parseManagedState(await readManagedState(source), source), staged)) {
+      throw new Error('Could not verify the staged handoff on the current registry. Retry the transfer before editing Render.');
+    }
+  });
+}
+
+function saveCurrentCohorts(entries) {
+  return runRegistryMutation(async () => {
+    assertRegistryChangesAllowed();
     if (restartPending) throw new Error('A cohort change is already saved. Wait for the restart before making another change.');
     const control = registryBackend();
     if (!control) throw new Error('Managed cohorts are not enabled; set COHORT_CONTROL_KEY once in Render');
-    const document = await writeManagedState(control, entries, options.controlKey || controlKey());
+    if (cohorts.some(cohort => cohort.guildId === control.guildId) && !entries.some(entry => entry.guildId === control.guildId)) {
+      throw new Error('Move the registry and restart Render on the replacement backend before retiring this cohort.');
+    }
+    const document = await writeManagedState(control, entries);
     restartPending = true;
     return buildManagedCohorts(document.cohorts);
   });
-  mutationChain = task;
-  return task;
 }
 
 module.exports = {
   MAX_COHORTS,
   STATE_KEY_PREFIX,
   buildManagedCohorts,
+  assertRegistryChangesAllowed,
   controlCohort,
   loadManagedCohorts,
   loadManagedCohortsWithRetry,
   normalizeManagedEntries,
   normalizeRegistryDocument,
   registryBackend,
+  prepareRegistryHandoff,
+  registryHandoffTarget,
+  runRegistryMutation,
   saveCurrentCohorts,
   serializeCohort,
   stateKey,

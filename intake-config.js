@@ -1,5 +1,7 @@
 // Private supervisor controls for each cohort's public pre-entry intake link.
 const { cohorts } = require('./config');
+const { PermissionFlagsBits } = require('discord.js');
+const { recoverIntake } = require('./intake-activation-recovery');
 const {
   getIntakeSettings,
   findSlugOwner,
@@ -17,11 +19,32 @@ function usage() {
     '`!intake enable [slug]` — open this cohort intake',
     '`!intake disable` — close new submissions without deleting data',
     '`!intake link` — show the shareable intake link',
+    '`!intake retry <Discord ID>` — recover saved intake for a current member',
     'The portal uses the current editable enrollment template from `!formtemplate`.',
   ].join('\n');
 }
 
 module.exports = function registerIntakeConfig(client) {
+  let running = false;
+  async function recoverPending() {
+    if (running || !client.isReady()) return;
+    running = true;
+    try {
+      for (const cohort of cohorts) {
+        try {
+          const guild = await client.guilds.fetch(cohort.guildId);
+          await recoverIntake(cohort, guild);
+        } catch (error) {
+          if (!/unknown action/i.test(error.message)) console.warn(`[intake] ${cohort.name}: pending profile check unavailable`);
+        }
+      }
+    } finally { running = false; }
+  }
+  client.once('clientReady', recoverPending);
+  if (client.isReady()) void recoverPending();
+  const timer = setInterval(recoverPending, 5 * 60 * 1000);
+  timer.unref?.();
+
   client.on('messageCreate', async message => {
     if (message.author.bot || !message.guildId) return;
     const content = message.content.trim();
@@ -34,6 +57,20 @@ module.exports = function registerIntakeConfig(client) {
     }
     const rest = content.replace(/^!intake\b/i, '').trim();
     try {
+      const retry = rest.match(/^retry\s+(\d{15,22})$/i);
+      if (retry) {
+        if (message.channel.permissionsFor(message.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel) !== false) {
+          throw new Error('Profile recovery requires a private bot-admin channel');
+        }
+        const result = await recoverIntake(cohort, message.guild, retry[1]);
+        const detail = result.recovered ? 'Saved intake linked. Role synchronization is queued.'
+          : result.review ? 'A mentor must verify the contact details in Intake Responses.'
+          : result.failed ? 'Profile recovery could not be confirmed. Try again shortly.'
+          : result.found ? 'The student must already be a current member of this Discord server.'
+          : 'No pending intake response was found for this Discord ID.';
+        await message.reply({ content: detail, allowedMentions: { parse: [] } });
+        return;
+      }
       const settings = await getIntakeSettings(cohort, true);
       const problems = portalConfigProblems();
       if (!rest || /^help$/i.test(rest)) {

@@ -222,14 +222,13 @@ quantity.
 All 180 commands are categorized in [`MENTOR_COMMAND_REFERENCE.md`](MENTOR_COMMAND_REFERENCE.md). The running bot's private `!help` command is the authoritative command center.
 
 For managed multi-cohort installations, `!cohorts control <replacement-key>`
-opens a confirmed transfer of protection to another active cohort. After the
-restart, `!cohorts retire <ended-key>` opens its retirement confirmation. The
-panel provides the same Transfer control and Retire cohort buttons. Keep the
-original bootstrap Apps Script, wake monitor and Render variables: they remain
-shared infrastructure even when that Discord cohort is retired. Control transfer
-alone needs only the bot code. When upgrading an older installation to this
-release, also update its Apps Script from `Code-v19-FINAL.gs` (v65), preserving
-its own `CONFIG`, and publish a new version of the existing Web App deployment.
+prepares the registry and wake schedule on a replacement active cohort's Apps
+Script. Follow the displayed Render environment instructions, verify that the
+replacement is the registry host, then use `!cohorts retire <ended-key>`. The
+panel provides both buttons. The receiving Apps Script must already include
+the uptime monitor for this service. For first-time managed setup, set
+`COHORT_REGISTRY_INITIALIZE=true` and remove it after initialization. Leave
+this setting unset for transfers.
 
 ## Updating your copy later
 

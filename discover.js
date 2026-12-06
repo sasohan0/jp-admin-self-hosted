@@ -36,11 +36,17 @@ const NAME_MAP = {
 };
 
 async function discoverChannels(client) {
+  const unreachable = [];
   for (const cohort of cohorts) {
-    let guild;
-    try { guild = await client.guilds.fetch(cohort.guildId); }
-    catch { console.warn(`[discover] ${cohort.name}: guild not reachable`); continue; }
-    const channels = await guild.channels.fetch();
+    let channels;
+    try {
+      const guild = await client.guilds.fetch(cohort.guildId);
+      channels = await guild.channels.fetch();
+    } catch {
+      unreachable.push(cohort.guildId);
+      console.warn(`[discover] ${cohort.name}: guild or channels not reachable`);
+      continue;
+    }
 
     cohort.channels = cohort.channels || {};
     const found = [], missing = [];
@@ -54,6 +60,7 @@ async function discoverChannels(client) {
     if (found.length) console.log(`[discover] ${cohort.name}: auto-found ${found.join(', ')}`);
     if (missing.length) console.warn(`[discover] ${cohort.name}: NOT found (create channels or set IDs): ${missing.join(', ')}`);
   }
+  return { checked: cohorts.length, unreachable: unreachable.length };
 }
 
 module.exports = { discoverChannels };

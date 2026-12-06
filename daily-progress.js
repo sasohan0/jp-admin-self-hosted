@@ -203,13 +203,11 @@ async function postProgress(client, cohort, mode, options = {}) {
 module.exports = function registerDailyProgress(client) {
   for (const cohort of cohorts) {
     scheduleAtSetting(cohort, 'daily-goals', 'dailygoalstime', async () => {
-      if (!(await isOn(cohort, 'progress')) || !(await isScheduledToday(cohort, 'progress'))) return;
       await postProgress(client, cohort, 'goals', { scheduled: true });
-    }, { graceMinutes: 30 });
+    }, { graceMinutes: 30, durable: true, eligible: async () => (await isOn(cohort, 'progress')) && (await isScheduledToday(cohort, 'progress')) });
     scheduleAtSetting(cohort, 'daily-progress', 'dailyprogresstime', async () => {
-      if (!(await isOn(cohort, 'progress')) || !(await isScheduledToday(cohort, 'progress'))) return;
       await postProgress(client, cohort, 'progress', { scheduled: true });
-    }, { graceMinutes: 30 });
+    }, { graceMinutes: 30, durable: true, eligible: async () => (await isOn(cohort, 'progress')) && (await isScheduledToday(cohort, 'progress')) });
     console.log(`[daily-progress] ${cohort.name}: 07:00 goals and 22:50 progress schedules active`);
   }
 

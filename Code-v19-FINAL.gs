@@ -1,11 +1,11 @@
 // ============================================================
-//  JP ADMIN SHEET + BOT API (v65 - intake recovery and unified weekly report)
+//  JP ADMIN SHEET + BOT API (v67 - intake and reporting recovery)
 //  Safe for a copied/bound spreadsheet and multiple newly-created
 //  Forms. Includes persistent response-tab routing, tracker GIDs,
 //  idempotent daily score inputs, and private onboarding state.
 // ============================================================
 
-const VERSION = 'v65';
+const VERSION = 'v67';
 const MAIL_RECIPIENTS_PER_MESSAGE_LIMIT = 50;
 
 const JOB_SNAPSHOT_PREFIX = 'JP_JOBSNAP_';
@@ -2629,9 +2629,11 @@ function weeklyTopRow_(student, weekStart, weekEnd, previousPosition) {
   return [
     weekStart, weekEnd, rank, String(student.name || ''), normalizeStudentEmail(student.email), String(student.phone || ''),
     String(student.availability || ''), String(student.workMode || ''), Number(student.total) || 0,
-    Number(student.interview) || 0, Number(student.activity) || 0, Number(student.penalty) || 0,
-    Number(student.technical) || 0, Number(student.interpersonal) || 0, Number(student.english) || 0,
-    String(student.feedback || '').slice(0, 1500), String(student.strengths || '').slice(0, 600),
+    student.mockInterviewComplete === false ? '' : Number(student.interview) || 0, Number(student.activity) || 0, Number(student.penalty) || 0,
+    student.mockInterviewComplete === false ? '' : Number(student.technical) || 0,
+    student.mockInterviewComplete === false ? '' : Number(student.interpersonal) || 0,
+    student.mockInterviewComplete === false ? '' : Number(student.english) || 0,
+    student.mockInterviewComplete === false ? 'Interview pending' : String(student.feedback || '').slice(0, 1500), String(student.strengths || '').slice(0, 600),
     String(student.weaknesses || '').slice(0, 600), Number(student.attendance) || 0, Number(student.jobs) || 0,
     Number(student.interviews) || 0, Number(student.jobTasks) || 0, Number(student.outreach) || 0, Number(student.questionScore) || 0,
     Number(student.communicationPractices) || 0, Number(student.workshops) || 0,
@@ -3097,9 +3099,12 @@ function logInterviews(body) {
       const existingRow = rowByEvent[eventIndex];
       if (existingRow) {
         const current = sh.getRange(existingRow, 1, 1, 12).getValues()[0];
+        const preserve = body.preserveExistingDetails === true;
         const next = [
-          body.date || current[0] || todayStr(), email, body.name || current[2] || '', company,
-          current[4] || '', interviewDate, role, details, messageUrl || current[8] || '',
+          body.date || current[0] || todayStr(), email, body.name || current[2] || '',
+          company || (preserve ? current[3] : ''), current[4] || '',
+          interviewDate || (preserve ? current[5] : ''), role || (preserve ? current[6] : ''),
+          details || (preserve ? current[7] : ''), messageUrl || current[8] || '',
           current[9] || new Date(), messageId ? "'" + messageId : current[10] || '', eventIndex,
         ];
         if (JSON.stringify(current.slice(0, 9)) !== JSON.stringify(next.slice(0, 9)) ||
@@ -3906,6 +3911,12 @@ function validStudentProfilePhone(value) {
   return digits.length >= 8 && digits.length <= 15 ? digits : '';
 }
 
+function profilePhoneIdentity(value) {
+  const digits = validStudentProfilePhone(value);
+  const bdMobile = digits.match(/^(?:00880|880|0)?(1[3-9]\d{8})$/);
+  return bdMobile ? '880' + bdMobile[1] : digits;
+}
+
 function ensureAllDataProfileColumns() {
   const sheet = ensureTab(CONFIG.SHEETS.allData, ['fullName', 'email', 'phone']);
   let headers = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn()))
@@ -3949,7 +3960,13 @@ function upsertAllDataFromStudentProfile(profile, overwriteExisting) {
   const data = sheet.getDataRange().getValues();
   const matchingRows = [];
   for (let i = 1; i < data.length; i++) {
-    if (normalizeStudentEmail(data[i][columns.email]) === profile.email) {
+    const email = validStudentProfileEmail(data[i][columns.email]);
+    const owner = normalizeDiscordId(data[i][columns.discordId]);
+    if (!overwriteExisting && owner && ((email === profile.email && owner !== profile.discordId) ||
+        (owner === profile.discordId && email && email !== profile.email))) {
+      throw new Error('Existing profile identity needs private mentor verification');
+    }
+    if (email === profile.email) {
       matchingRows.push(i + 1);
     }
   }
@@ -4055,8 +4072,11 @@ function enrollmentIdentityRecords() {
     const phoneCol = findHeader(headers, fieldCandidates('enrollment', 'phone', ['WhatsApp Number', 'Phone', 'Mobile', 'Contact Number']));
     const regionCol = findHeader(headers, fieldCandidates('enrollment', 'region', ['Current Region (Division)', 'Region', 'Division', 'Current Location']));
     const subregionCol = findHeader(headers, fieldCandidates('enrollment', 'subregion', ['Current Subregion / Area', 'Subregion', 'Area']));
+    const isIntake = sheet.getName() === intakeResponsesName();
+    const statusCol = isIntake ? headers.indexOf('Admission Status') : -1;
     sourceTabs.push(sheet.getName());
     for (let i = 1; i < data.length; i++) {
+      if (isIntake && !/^(?:ALREADY MEMBER|ADMITTED) · (?:SYNCHRONIZED|ROLE REPAIR PENDING)$/.test(String(data[i][statusCol] || ''))) continue;
       const email = validStudentProfileEmail(data[i][emailCol]);
       if (!email) continue;
       const incoming = {
@@ -4584,7 +4604,7 @@ function missingStudentProfileFields(reviewRow) {
   return missing;
 }
 
-function getMissingStudentProfiles() {
+function getMissingStudentProfiles(guildId) {
   const sheet = getSpreadsheet().getSheetByName(rosterReviewName());
   if (!sheet || sheet.getLastRow() < 2) {
     return {
@@ -4595,9 +4615,14 @@ function getMissingStudentProfiles() {
   const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, ROSTER_REVIEW_HEADERS.length)
     .getDisplayValues()
     .filter(function (row) { return normalizeDiscordId(row[0]); });
+  const intakeStates = /^\d{15,22}$/.test(String(guildId || ''))
+    ? readStatePrefix_('intake_join_v1_' + guildId + '_') : {};
   const profiles = rows.map(function (row) {
     const missing = missingStudentProfileFields(row);
     if (!missing.length) return null;
+    const intake = parseIntakeJoinState(intakeStates[intakeJoinStateKey(guildId, row[0])]);
+    const intakeState = intake.state === 'pending' && Date.now() - Number(intake.at) > 15 * 60 * 1000
+      ? 'followup' : String(intake.state || '');
     return {
       discordId: normalizeDiscordId(row[0]),
       username: String(row[1] || ''),
@@ -4606,6 +4631,7 @@ function getMissingStudentProfiles() {
       missing: missing,
       reason: String(row[10] || ''),
       deliveryStatus: String(row[12] || ''),
+      intakeState: intakeState,
       surveySentAt: String(row[13] || ''),
       profileCompletedAt: String(row[14] || ''),
     };
@@ -5267,51 +5293,6 @@ function ensureIntakeResponseSchema(answers) {
   return { sheet: sheet, headers: headers };
 }
 
-function upsertAllDataFromIntake(profile) {
-  const schema = ensureAllDataProfileColumns();
-  const sheet = schema.sheet;
-  const columns = schema.columns;
-  const data = sheet.getDataRange().getValues();
-  const idRows = [];
-  const emailRows = [];
-  for (let i = 1; i < data.length; i++) {
-    if (normalizeDiscordId(data[i][columns.discordId]) === profile.discordId) idRows.push(i + 1);
-    if (normalizeStudentEmail(data[i][columns.email]) === profile.email) emailRows.push(i + 1);
-  }
-  if (idRows.length > 1 || emailRows.length > 1) {
-    throw new Error('All Data contains duplicate identity rows; a supervisor must resolve them');
-  }
-  if (idRows.length && emailRows.length && idRows[0] !== emailRows[0]) {
-    throw new Error('Discord ID and enrollment email belong to different All Data rows');
-  }
-  const rowNumber = idRows[0] || emailRows[0] || sheet.getLastRow() + 1;
-  const width = Math.max(sheet.getLastColumn(), 7);
-  const row = rowNumber <= sheet.getLastRow()
-    ? sheet.getRange(rowNumber, 1, 1, width).getValues()[0]
-    : new Array(width).fill('');
-  const existingId = normalizeDiscordId(row[columns.discordId]);
-  const existingEmail = normalizeStudentEmail(row[columns.email]);
-  if (existingId && existingId !== profile.discordId) {
-    throw new Error('Enrollment email is already linked to another Discord account');
-  }
-  if (existingEmail && existingEmail !== profile.email) {
-    throw new Error('This Discord account is already linked to a different enrollment email; ask your mentor to correct it');
-  }
-  row[columns.email] = profile.email;
-  // A Discord-OAuth-bound intake resubmission is the student's authoritative
-  // update path for mutable profile details. Immutable Discord/email conflicts
-  // above still fail closed.
-  row[columns.name] = profile.name;
-  row[columns.phone] = profile.phone;
-  row[columns.region] = profile.region;
-  row[columns.subregion] = profile.subregion;
-  row[columns.username] = profile.username;
-  row[columns.discordId] = "'" + profile.discordId;
-  ensureSheetSize(sheet, rowNumber, width);
-  sheet.getRange(rowNumber, 1, 1, width).setValues([row]);
-  return rowNumber <= data.length ? 'updated' : 'added';
-}
-
 function submitIntakeApplication(body) {
   body = body || {};
   const submissionId = String(body.submissionId || '').trim();
@@ -5370,9 +5351,65 @@ function submitIntakeApplication(body) {
     });
     ensureSheetSize(sheet, rowNumber, headers.length);
     sheet.getRange(rowNumber, 1, 1, headers.length).setValues([row]);
-    const allData = upsertAllDataFromIntake(profile);
-    return { saved: true, submissionId: submissionId, row: rowNumber, allData: allData };
+    const joinKey = intakeJoinStateKey(body.guildId, discordId);
+    if (joinKey) PropertiesService.getScriptProperties().setProperty('ST_' + joinKey, JSON.stringify({
+      submissionId: submissionId, state: 'pending', at: Date.now(),
+    }));
+    return { saved: true, submissionId: submissionId, row: rowNumber };
   });
+}
+
+function intakeJoinStateKey(guildId, discordId) {
+  const guild = normalizeDiscordId(guildId);
+  const id = normalizeDiscordId(discordId);
+  return /^\d{15,22}$/.test(guild) && /^\d{15,22}$/.test(id) ? 'intake_join_v1_' + guild + '_' + id : '';
+}
+
+function parseIntakeJoinState(raw) {
+  try { return JSON.parse(raw || '{}') || {}; } catch (_) { return {}; }
+}
+
+function pendingIntakeProfiles(guildId, discordId) {
+  guildId = normalizeDiscordId(guildId);
+  discordId = normalizeDiscordId(discordId);
+  if (!/^\d{15,22}$/.test(guildId)) return { error: 'Discord server ID is required' };
+  const states = readStatePrefix_('intake_join_v1_' + guildId + '_');
+  const now = Date.now();
+  const hasPending = Object.keys(states).some(function (key) {
+    if (discordId && key !== intakeJoinStateKey(guildId, discordId)) return false;
+    const state = parseIntakeJoinState(states[key]);
+    return state.state === 'pending' && (discordId || now - Number(state.at || 0) >= 2 * 60 * 1000);
+  });
+  if (!hasPending) return { profiles: [] };
+  const sheet = getSpreadsheet().getSheetByName(intakeResponsesName());
+  if (!sheet || sheet.getLastRow() < 2) return { profiles: [] };
+  const values = sheet.getDataRange().getDisplayValues();
+  const headers = values[0].map(String);
+  const idCol = headers.indexOf('Discord ID');
+  const submissionCol = headers.indexOf('Submission ID');
+  const statusCol = headers.indexOf('Admission Status');
+  if ([idCol, submissionCol, statusCol].some(function (index) { return index < 0; })) return { profiles: [] };
+  const pending = [];
+  for (let i = values.length - 1; i > 0 && pending.length < 50; i--) {
+    const row = values[i];
+    const id = normalizeDiscordId(row[idCol]);
+    if (discordId && id !== discordId) continue;
+    const state = parseIntakeJoinState(states[intakeJoinStateKey(guildId, id)]);
+    if (state.state !== 'pending' || state.submissionId !== row[submissionCol]) continue;
+    if (!/^(?:ADMITTED · PROFILE SYNC PENDING|SUBMITTED · DISCORD JOIN PENDING|SUBMITTED - AWAITING DISCORD)$/.test(row[statusCol])) continue;
+    // Give an in-flight portal submission time to finish before the worker tries it.
+    if (!discordId && now - Number(state.at || 0) < 2 * 60 * 1000) continue;
+    const answers = {};
+    const allowed = ['name', 'enrollmentemail', 'phone', 'region', 'subregion', 'genderpreference',
+      'studystage', 'availability', 'jobfocus', 'education', 'englishcommunication', 'technologies', 'projecttypes'];
+    headers.forEach(function (header, index) {
+      const tag = header.match(/\[([a-z0-9_]+)\]$/i);
+      const key = tag && tag[1].toLowerCase();
+      if (key && allowed.indexOf(key) !== -1 && row[index]) answers[key] = row[index];
+    });
+    pending.push({ discordId: id, submissionId: state.submissionId, answers: answers });
+  }
+  return { profiles: pending };
 }
 
 function updateIntakeApplicationStatus(body) {
@@ -5393,12 +5430,20 @@ function updateIntakeApplicationStatus(body) {
       }
     }
     if (rowNumber === -1) return { error: 'Intake submission was not found' };
+    const storedDiscordId = normalizeDiscordId(data[rowNumber - 1][headers.indexOf('Discord ID')]);
+    const joinKey = intakeJoinStateKey(body.guildId, storedDiscordId);
+    const props = PropertiesService.getScriptProperties();
+    const previous = joinKey ? parseIntakeJoinState(props.getProperty('ST_' + joinKey)) : {};
     const now = Utilities.formatDate(new Date(), CONFIG.TZ, "yyyy-MM-dd'T'HH:mm:ssXXX");
     sheet.getRange(rowNumber, headers.indexOf('Updated At') + 1).setValue(now);
     sheet.getRange(rowNumber, headers.indexOf('Admission Status') + 1)
       .setValue(cleanStudentProfileText(body.status, 100));
     sheet.getRange(rowNumber, headers.indexOf('Admission Detail') + 1)
       .setValue(cleanStudentProfileText(body.detail, 500));
+    const state = String(body.joinState || '');
+    if (previous.submissionId === submissionId && ['complete', 'review', 'pending'].indexOf(state) >= 0) {
+      props.setProperty('ST_' + joinKey, JSON.stringify({ submissionId: submissionId, state: state, at: Date.now() }));
+    }
     return { saved: true, submissionId: submissionId, row: rowNumber };
   });
 }
@@ -5530,6 +5575,17 @@ function submitStudentProfile(body) {
     return { error: 'Supervisor ID is required for a manual profile correction' };
   }
   return withScriptLock(function () {
+    if (!adminOverride && body.intakeSubmissionId) {
+      const joinKey = intakeJoinStateKey(body.guildId, discordId);
+      const previous = parseIntakeJoinState(readStateValue_(joinKey));
+      if (previous.submissionId !== body.intakeSubmissionId) {
+        return { error: 'A newer intake response is already on file', code: 'INTAKE_SUPERSEDED' };
+      }
+      if (previous.state === 'review') {
+        return { error: 'Existing profile identity needs private mentor verification', code: 'PROFILE_REVIEW' };
+      }
+      if (previous.state === 'complete') return { saved: true, remainingMissing: [] };
+    }
     const attemptKey = adminOverride ? '' : checkProfileSubmissionAttemptLimit(discordId);
     const reviewSheet = ensureRosterReview();
     const reviewData = reviewSheet.getDataRange().getValues();
@@ -5589,6 +5645,9 @@ function submitStudentProfile(body) {
     const linkedEmail = linkedById && !isSyntheticStudentEmail(linkedById.email)
       ? linkedById.email
       : '';
+    if (!adminOverride && linkedEmail && suppliedEmail && linkedEmail !== suppliedEmail) {
+      return { error: 'Existing profile identity needs private mentor verification', code: 'PROFILE_REVIEW' };
+    }
     const email = adminOverride
       ? suppliedEmail
       : linkedEmail || (linkedById && suppliedEmail) || reviewEmail || suppliedEmail;
@@ -5597,7 +5656,7 @@ function submitStudentProfile(body) {
       return student.email === email && student.discordId && student.discordId !== discordId;
     });
     if (emailConflict) {
-      return { error: 'That student email is already linked to another Discord account' };
+      return { error: 'Existing profile identity needs private mentor verification', code: 'PROFILE_REVIEW' };
     }
     const allRecord = readAllData().find(function (student) {
       return student.email === email;
@@ -5605,13 +5664,14 @@ function submitStudentProfile(body) {
     const legacyRecord = enrollmentIdentityRecords().records.find(function (student) {
       return student.email === email;
     }) || {};
+    if (!adminOverride && legacyRecord.discordId && legacyRecord.discordId !== discordId) {
+      return { error: 'Existing profile identity needs private mentor verification', code: 'PROFILE_REVIEW' };
+    }
     const referenceRecord = allRecord.email ? allRecord : legacyRecord;
-    const referencePhone = validStudentProfilePhone(referenceRecord.phone);
-    if (!adminOverride && referencePhone && suppliedPhone &&
-        referencePhone !== validStudentProfilePhone(suppliedPhone)) {
-      return {
-        error: 'That email and phone do not match the existing Sheet record; ask a mentor to verify it privately',
-      };
+    const referencePhone = profilePhoneIdentity(referenceRecord.phone) || profilePhoneIdentity(legacyRecord.phone);
+    const phoneMismatch = referencePhone && suppliedPhone && referencePhone !== profilePhoneIdentity(suppliedPhone);
+    if (!adminOverride && phoneMismatch && !linkedEmail) {
+      return { error: 'Existing profile identity needs private mentor verification', code: 'PROFILE_REVIEW' };
     }
     const archiveRows = readBotMapArchiveEntries().filter(function (entry) {
       return normalizeStudentEmail(entry.values[0]) === email;
@@ -5670,6 +5730,7 @@ function submitStudentProfile(body) {
     if (!adminOverride && suppliedEmail && suppliedEmail !== email) {
       reviewNotes.push('Submitted email "' + suppliedEmail + '" differs from the Discord-linked email; linked value retained');
     }
+    if (!adminOverride && phoneMismatch) reviewNotes.push('Submitted phone differs from the Discord-linked profile; existing value retained');
     if (!adminOverride && referenceRecord.name && suppliedName && normName(referenceRecord.name) !== normName(suppliedName)) {
       reviewNotes.push('Submitted name "' + suppliedName + '" differs from the existing Sheet record; existing value retained');
     }
@@ -5756,6 +5817,8 @@ function submitStudentProfile(body) {
       enriched.email, enriched.name, enriched.phone, enriched.region,
       enriched.subregion, 'Private student data survey', '', '',
     ]);
+    const joinKey = intakeJoinStateKey(body.guildId, discordId);
+    if (joinKey && adminOverride && !remainingMissing.length) PropertiesService.getScriptProperties().deleteProperty('ST_' + joinKey);
     return {
       saved: true,
       allData: allDataResult,
@@ -7434,7 +7497,8 @@ function doGetInner(e) {
     });
   }
   if (e.parameter.action === 'rosterreview') return json(getRosterReviewStatus());
-  if (e.parameter.action === 'missingprofiles') return json(getMissingStudentProfiles());
+  if (e.parameter.action === 'missingprofiles') return json(getMissingStudentProfiles(e.parameter.guildId));
+  if (e.parameter.action === 'pendingintakeprofiles') return json(pendingIntakeProfiles(e.parameter.guildId, e.parameter.discordId));
   if (e.parameter.action === 'health') return json(healthCheck());
   if (e.parameter.action === 'formstatus') return json(getFormStatus());
   if (e.parameter.action === 'listforms') return json({ forms: listForms() });

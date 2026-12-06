@@ -20,6 +20,7 @@ const { fetchGuildMembers } = require('./discord-members');
 const { chunkLines } = require('./message-chunks');
 const { createJoinRosterSyncQueue } = require('./join-roster-sync');
 const { getNumber } = require('./settings');
+const { intakeJoinStatus, intakePauseMessage, needsProfileReview, PROFILE_REVIEW_MESSAGE } = require('./intake-profile-flow');
 
 const FIELD_DEFINITIONS = Object.freeze({
   name: {
@@ -53,6 +54,7 @@ const DASHBOARD_SEND_ID = 'jp_profile_send_all';
 const DASHBOARD_REFRESH_ID = 'jp_profile_refresh';
 const SURVEY_START_PREFIX = 'jp_profile_start:';
 const SURVEY_SUBMIT_PREFIX = 'jp_profile_submit:';
+const SURVEY_OPEN_PREFIX = 'jp_profile_open:';
 const CHANNEL_SURVEY_PREFIX = 'jp_profile_channel:';
 const ADMIN_EDIT_PREFIX = 'jp_profile_admin_edit:';
 const ADMIN_SUBMIT_PREFIX = 'jp_profile_admin_submit:';
@@ -103,10 +105,11 @@ async function backendPost(cohort, body) {
 function dashboardPayload(cohort, result) {
   const incomplete = result.profiles || [];
   const pendingDelivery = incomplete.filter(profile =>
-    String(profile.deliveryStatus || '').trim().toUpperCase() !== 'SENT');
+    !intakePauseMessage(profile.intakeState) && String(profile.deliveryStatus || '').trim().toUpperCase() !== 'SENT');
   const preview = incomplete.slice(0, 12).map(profile => {
     const missing = normalizeMissingFields(profile.missing).join(', ') || 'profile review';
-    const delivery = profile.deliveryStatus ? ` · ${profile.deliveryStatus}` : '';
+    const delivery = ['review', 'followup'].includes(profile.intakeState) ? ' · mentor review needed (check Intake Responses)' :
+      profile.intakeState === 'pending' ? ' · intake processing' : profile.deliveryStatus ? ` · ${profile.deliveryStatus}` : '';
     return `• ${profile.displayName || profile.username || profile.discordId} — ${missing}${delivery}`;
   });
   if (incomplete.length > preview.length) {
@@ -117,7 +120,7 @@ function dashboardPayload(cohort, result) {
     .setColor(incomplete.length ? 0xe67e22 : 0x2ecc71)
     .setDescription(
       incomplete.length
-        ? 'These current Discord students have missing profile fields. Use the button below to send each one a private Discord survey.'
+        ? 'Use the button to send private forms to students who still need one. Review flagged intake responses privately before correcting linked contact details.'
         : 'Every current Discord student has the required profile fields.',
     )
     .addFields(
@@ -319,6 +322,7 @@ async function sendPrivateSurveys(client, cohort, profiles) {
   const result = { sent: [], dmClosed: [], absent: [], receiptError: '' };
   const guild = await client.guilds.fetch(cohort.guildId);
   for (const profile of profiles || []) {
+    if (intakePauseMessage(profile.intakeState)) continue;
     const member = await guild.members.fetch(profile.discordId).catch(() => null);
     if (!member || member.user.bot || cohort.supervisorIds.includes(member.id)) {
       result.absent.push(profile);
@@ -358,7 +362,7 @@ async function sendPrivateSurveys(client, cohort, profiles) {
 function selectUndeliveredProfiles(profiles) {
   return (profiles || []).filter(profile => {
     const status = String(profile.deliveryStatus || '').trim().toUpperCase();
-    return !status || status === 'NOT IN SERVER';
+    return !intakePauseMessage(profile.intakeState) && (!status || status === 'NOT IN SERVER');
   });
 }
 
@@ -452,6 +456,31 @@ async function waitForAdmissionProfile(cohort, discordId, delayMs = 3500) {
   return roster.find(entry => String(entry.discordId || '') === String(discordId || '')) || null;
 }
 
+async function privateProfileStatus(cohort, discordId) {
+  const roster = await getRoster(cohort, true);
+  if (hasCompletePrivateProfile(roster.find(entry => String(entry.discordId) === String(discordId)))) {
+    return 'complete';
+  }
+  return intakeJoinStatus(cohort, discordId);
+}
+
+async function showProfileAction(interaction, cohort, fields) {
+  await interaction.deferReply(interaction.guildId ? { ephemeral: true } : {});
+  try {
+    const status = await privateProfileStatus(cohort, interaction.user.id);
+    const message = intakePauseMessage(status);
+    if (message) return interaction.editReply({ content: message, components: [] });
+    return interaction.editReply({
+      content: 'Use this form to supply any contact information still missing from your student profile.',
+      components: [new ActionRowBuilder().addComponents(new ButtonBuilder()
+        .setCustomId(encodeSurveyCustomId(SURVEY_OPEN_PREFIX, cohort.guildId, fields))
+        .setLabel('Open private profile form').setStyle(ButtonStyle.Primary))],
+    });
+  } catch {
+    return interaction.editReply('We couldn’t check your profile right now. Try the button again in a few minutes or contact your mentor privately.');
+  }
+}
+
 module.exports = function registerStudentDataSurvey(client) {
   const joinRosterSync = createJoinRosterSyncQueue({
     sync: syncMembers,
@@ -499,10 +528,12 @@ module.exports = function registerStudentDataSurvey(client) {
     if (!cohort || member.user.bot || cohort.supervisorIds.includes(member.id)) return;
     joinRosterSync.schedule(client, cohort);
     try {
+      if (intakePauseMessage(await intakeJoinStatus(cohort, member.id))) return;
       const admittedProfile = await waitForAdmissionProfile(cohort, member.id);
       if (hasCompletePrivateProfile(admittedProfile)) return;
     } catch (err) {
-      console.warn(`[student-data] join profile check failed for ${cohort.name}/${member.id}: ${err.message}`);
+      console.warn(`[student-data] join profile check unavailable for ${cohort.name}/${member.id}; waiting for roster reconciliation`);
+      return;
     }
     const profile = {
       discordId: member.id,
@@ -615,7 +646,8 @@ module.exports = function registerStudentDataSurvey(client) {
           await msg.reply('Usage: `!profilesurvey #channel`');
           return;
         }
-        const posted = await postChannelSurvey(msg, cohort, target, result.profiles || []);
+        const posted = await postChannelSurvey(msg, cohort, target,
+          (result.profiles || []).filter(profile => !intakePauseMessage(profile.intakeState)));
         await msg.reply({
           content: posted.posted
             ? `✅ Mentioned **${posted.posted}** incomplete student(s) in ${target}. Their button opens a private Discord form.`
@@ -739,6 +771,13 @@ module.exports = function registerStudentDataSurvey(client) {
     }
 
     if (interaction.isButton()) {
+      const open = parseSurveyCustomId(interaction.customId, SURVEY_OPEN_PREFIX);
+      if (open) {
+        const cohort = cohorts.find(item => item.guildId === open.guildId);
+        if (!cohort || (interaction.guildId && interaction.guildId !== cohort.guildId)) return;
+        await interaction.showModal(surveyModal(cohort.guildId, open.fields));
+        return;
+      }
       const channelSurvey = parseSurveyCustomId(interaction.customId, CHANNEL_SURVEY_PREFIX);
       if (channelSurvey) {
         const cohort = cohorts.find(item => item.guildId === channelSurvey.guildId);
@@ -751,10 +790,7 @@ module.exports = function registerStudentDataSurvey(client) {
           if (!member || member.user.bot || cohort.supervisorIds.includes(member.id)) {
             throw new Error('Only a current student in this cohort can submit this survey');
           }
-          // A modal must be the interaction's first response. Ask for the five
-          // canonical fields here; the Discord-ID-keyed backend fills only
-          // missing authoritative values and preserves existing data.
-          await interaction.showModal(surveyModal(cohort.guildId, FIELD_ORDER));
+          await showProfileAction(interaction, cohort, FIELD_ORDER);
         } catch (err) {
           if (!interaction.replied && !interaction.deferred) {
             await interaction.reply({
@@ -780,7 +816,7 @@ module.exports = function registerStudentDataSurvey(client) {
         });
         return;
       }
-      await interaction.showModal(surveyModal(cohort.guildId, parsed.fields));
+      await showProfileAction(interaction, cohort, parsed.fields);
       return;
     }
 
@@ -833,14 +869,19 @@ module.exports = function registerStudentDataSurvey(client) {
       await interaction.reply({ content: 'This cohort is no longer active.' });
       return;
     }
-    // Survey buttons live in DMs, so a normal interaction reply is already
-    // private; ephemeral flags are not required or relied on here.
-    await interaction.deferReply();
+    if (interaction.guildId && interaction.guildId !== cohort.guildId) return;
+    await interaction.deferReply(interaction.guildId ? { ephemeral: true } : {});
     try {
       const guild = await client.guilds.fetch(cohort.guildId);
       const member = await guild.members.fetch(interaction.user.id).catch(() => null);
       if (!member || member.user.bot || cohort.supervisorIds.includes(member.id)) {
-        throw new Error('Only a current student in this cohort can submit this survey');
+        await interaction.editReply('This profile form is for current students in this cohort.');
+        return;
+      }
+      const pause = intakePauseMessage(await privateProfileStatus(cohort, member.id));
+      if (pause) {
+        await interaction.editReply({ content: pause, allowedMentions: { parse: [] } });
+        return;
       }
       const fields = {};
       for (const field of parsed.fields) {
@@ -854,6 +895,7 @@ module.exports = function registerStudentDataSurvey(client) {
         displayName: member.displayName,
         fields,
       });
+      if (!result.saved) throw new Error('Profile write was not confirmed');
       clearCache(cohort);
       const remaining = normalizeMissingFields(result.remainingMissing);
       await interaction.editReply({
@@ -864,11 +906,10 @@ module.exports = function registerStudentDataSurvey(client) {
         allowedMentions: { parse: [] },
       });
     } catch (err) {
-      console.error('[student-data] submission failed:', err.message);
+      if (!needsProfileReview(err)) console.error(`[student-data] private profile submission not confirmed for ${cohort.name}/${interaction.user.id}`);
       await interaction.editReply({
-        content:
-          `❌ Your data was not saved: ${err.message.slice(0, 260)}\n` +
-          'Please check the values or contact your mentor privately.',
+        content: needsProfileReview(err) ? PROFILE_REVIEW_MESSAGE :
+          'We couldn’t confirm your profile was saved. Try once more in a few minutes or contact your mentor privately. Use your enrollment email and a valid phone number.',
         allowedMentions: { parse: [] },
       });
     }

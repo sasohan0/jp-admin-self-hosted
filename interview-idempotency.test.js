@@ -78,3 +78,29 @@ test('interview backfill writes only messages inside the requested calendar wind
   assert.equal(writes[0].action, 'logInterviews');
   assert.equal(writes[0].messageId, 'recent');
 });
+
+test('a rejected interview write does not stop other student updates in the same scan', async () => {
+  const postedAt = Date.parse('2026-12-06T08:00:00Z');
+  const posts = ['first', 'second'].map(id => ({
+    id, author: { id: 'student', bot: false }, createdTimestamp: postedAt,
+    content: '### Interview / Job Update\n- **Company:** Example\n- **Position:** Developer',
+  }));
+  const batch = new Map(posts.map(post => [post.id, post]));
+  batch.last = () => posts.at(-1);
+  const writes = [];
+  const result = await backfillInterviewHistory({}, { guildId: 'same-guild', timezone: 'Asia/Dhaka' }, {
+    nowMs: postedAt,
+    channel: { guildId: 'same-guild', isTextBased: () => true, messages: { fetch: async () => batch } },
+    rosterState: { roster: [{ discordId: 'student', email: 'student@example.com' }], refreshed: true },
+    post: async (_cohort, payload) => {
+      writes.push(payload.messageId);
+      assert.equal(payload.preserveExistingDetails, true);
+      if (payload.messageId === 'first') throw new Error('row data rejected');
+      return { created: 1 };
+    },
+  });
+  assert.deepEqual(writes, ['first', 'second']);
+  assert.deepEqual(result.failures.map(row => row.messageId), ['first']);
+  assert.equal(result.created, 1);
+  assert.equal(result.deferred, 0);
+});

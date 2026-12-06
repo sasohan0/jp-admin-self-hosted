@@ -15,6 +15,8 @@ test('daily activity reconciliation is calendar-day, bounded, silent, and idempo
   assert.match(source, /backfillOutreachHistory/);
   assert.match(source, /rosterState = await rosterForBackfill/);
   assert.equal((source.match(/rosterState,/g) || []).length >= 2, true);
+  assert.match(source, /interview_template_recovery_v1_\$\{cohort.guildId\}/);
+  assert.match(source, /days: 7,\s+maxMessages: 150/);
 });
 
 test('calendar-day scheduler does not consult the work calendar', () => {

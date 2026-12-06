@@ -6,6 +6,7 @@ const { appsScriptPost } = require('./apps-script-api');
 const { loadTemplatePair } = require('./cohort-admin');
 const { portalFieldsFromTemplate, validateIntakeSubmission } = require('./intake-schema');
 const { missingRoleProfileFields } = require('./role-profile');
+const { needsProfileReview, PROFILE_REVIEW_MESSAGE } = require('./intake-profile-flow');
 const {
   portalBaseUrl,
   portalConfigProblems,
@@ -177,6 +178,12 @@ function sendHtml(res, status, html, headers = {}) {
     ...headers,
   });
   res.end(html);
+}
+
+function enrollmentStatusPage(title, message, cohort, session, env, { joined = false, retry = false } = {}) {
+  const discordLink = joined ? `<p><a class="button" href="https://discord.com/channels/${escapeHtml(cohort.guildId)}">Open Discord server</a></p>` : '';
+  const retryLink = retry ? `<p><a href="${escapeHtml(`${portalBaseUrl(env)}/intake/${session.slug}/form`)}">Return to your form</a></p>` : '';
+  return page(title, `<section class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>${discordLink}${retryLink}<p class="help">Discord ID for your mentor: ${escapeHtml(session.user.id)}</p></section>`);
 }
 
 function redirect(res, location, headers = {}) {
@@ -364,7 +371,7 @@ function createIntakePortalHandler(dependencies = {}) {
           'Set-Cookie': sessionCookie(id),
         });
       } catch (error) {
-        sendHtml(res, 502, page('Discord authorization failed', `<section class="card"><h1>Could not verify Discord</h1><p>${escapeHtml(error.message)}</p></section>`));
+        sendHtml(res, 502, page('Discord authorization failed', `<section class="card"><h1>Could not verify Discord</h1><p>Return to your cohort intake link and sign in with Discord again.</p></section>`));
       }
       return true;
     }
@@ -404,7 +411,7 @@ function createIntakePortalHandler(dependencies = {}) {
     const template = await getPortalTemplate(cohort);
     const fields = portalFieldsFromTemplate(template);
     if (action === 'form' && req.method === 'GET') {
-      sendHtml(res, 200, renderForm(cohort, session, fields, session.csrf, [], new URLSearchParams(), env));
+      sendHtml(res, 200, renderForm(cohort, session, fields, session.csrf, [], session.previousAnswers, env));
       return true;
     }
     if (action === 'submit' && req.method === 'POST') {
@@ -425,14 +432,30 @@ function createIntakePortalHandler(dependencies = {}) {
         sendHtml(res, 400, renderForm(cohort, session, fields, session.csrf, result.errors, params, env));
         return true;
       }
+      if (session.submitting) {
+        sendHtml(res, 409, enrollmentStatusPage('Your submission is being processed', 'Keep the original submission page open. You only need to submit once.', cohort, session, env));
+        return true;
+      }
+      session.submitting = true;
+      session.previousAnswers = params;
+      let stored = false;
+      let joined = false;
+      const saveStatus = (status, detail, joinState) => postBackend(cohort, {
+        action: 'updateIntakeApplicationStatus', submissionId: session.submissionId,
+        guildId: cohort.guildId, status, detail, joinState,
+      }).catch(() => null);
       try {
-        await postBackend(cohort, submissionPayload(cohort, session, result));
+        const application = await postBackend(cohort, submissionPayload(cohort, session, result));
+        if (!application.saved) throw new Error('Intake storage was not confirmed');
+        stored = true;
         const admission = await addMember(cohort, session.user, session.accessToken, env);
+        joined = true;
         const supervisorTest = (cohort.supervisorIds || []).map(String).includes(String(session.user.id));
         let roleSyncWarning = '';
         if (!supervisorTest) {
           const activation = await postBackend(cohort, {
             action: 'submitStudentProfile',
+            intakeSubmissionId: session.submissionId,
             guildId: cohort.guildId,
             discordId: session.user.id,
             username: session.user.username,
@@ -440,39 +463,43 @@ function createIntakePortalHandler(dependencies = {}) {
             fields: result.profile,
             onboarding: result.onboarding,
           });
-          if (!activation.saved) throw new Error('Discord access succeeded, but the tracking profile could not be activated');
+          if (!activation.saved || activation.remainingMissing?.length) throw new Error('Tracking profile completion was not confirmed');
           try {
             await onRoleProfileSaved(cohort, session.user, result.onboarding);
           } catch (error) {
-            roleSyncWarning = String(error.message || 'Role synchronization is pending').slice(0, 240);
+            roleSyncWarning = 'Role synchronization is pending';
           }
         }
-        await postBackend(cohort, {
-          action: 'updateIntakeApplicationStatus',
-          submissionId: session.submissionId,
-          status: supervisorTest
+        await saveStatus(supervisorTest
             ? 'SUPERVISOR TEST - STORED, NOT TRACKED'
             : (roleSyncWarning
               ? (admission.alreadyMember ? 'ALREADY MEMBER · ROLE REPAIR PENDING' : 'ADMITTED · ROLE REPAIR PENDING')
               : (admission.alreadyMember ? 'ALREADY MEMBER · SYNCHRONIZED' : 'ADMITTED · SYNCHRONIZED')),
-          detail: roleSyncWarning,
-        }).catch(() => null);
+          roleSyncWarning, 'complete');
         sessions.delete(sessionId);
         const roleProfileComplete = missingRoleProfileFields(result.onboarding).length === 0;
         const supervisorNote = supervisorTest
           ? '<p>This supervisor test was stored without creating an active student tracking profile.</p>'
-          : `<p>You can now open Discord and read the server rules.${roleProfileComplete ? ' Your complete intake answers replace the fallback role questionnaire.' : ' The private fallback will ask only for role information that is still missing.'}</p>${roleSyncWarning ? '<p>Your answers were saved. The bot will safely retry role assignment; a mentor can also run role repair.</p>' : ''}`;
+          : `<p>Open Discord and read and accept the server rules. Your private contact profile is already saved.${roleProfileComplete ? '' : ' If any role answers are missing, Discord may ask for those separately.'}</p>${roleSyncWarning ? '<p>The bot will retry assigning your roles.</p>' : ''}`;
         sendHtml(res, 200, page('Enrollment complete', `<section class="card"><div class="success"><h1>Enrollment complete</h1><p>Your data was saved and your Discord account is linked to <strong>${escapeHtml(cohort.name)}</strong>.</p></div>${supervisorNote}<p><a class="button" href="https://discord.com/channels/${escapeHtml(cohort.guildId)}">Open Discord server</a></p></section>`), {
           'Set-Cookie': sessionCookie('', 0),
         });
       } catch (error) {
-        await postBackend(cohort, {
-          action: 'updateIntakeApplicationStatus',
-          submissionId: session.submissionId,
-          status: 'ACTION REQUIRED',
-          detail: String(error.message || '').slice(0, 300),
-        }).catch(() => null);
-        sendHtml(res, 502, page('Enrollment needs attention', `<section class="card"><h1>Your answers were retained</h1><p>Automatic Discord admission or tracking synchronization could not finish. A mentor can retry safely using your Discord ID.</p><div class="errors">${escapeHtml(error.message)}</div></section>`));
+        if (needsProfileReview(error)) {
+          if (stored) await saveStatus('MENTOR REVIEW · CONTACT DETAILS', 'Private identity check required', 'review');
+          const prefix = stored ? 'Your intake answers are saved. ' : 'We couldn’t confirm this submission. ';
+          sendHtml(res, 409, enrollmentStatusPage('Private mentor review needed', prefix + PROFILE_REVIEW_MESSAGE + ' You do not need to fill out a second form.', cohort, session, env, { joined }));
+        } else if (joined) {
+          await saveStatus('ADMITTED · PROFILE SYNC PENDING', 'Profile completion was not confirmed', 'pending');
+          sendHtml(res, 503, enrollmentStatusPage('You’re in Discord', 'Your answers are saved. Your student profile is still being linked. You can read the rules now. If your profile is still pending in a few minutes, contact your mentor privately.', cohort, session, env, { joined, retry: true }));
+        } else if (stored) {
+          await saveStatus('SUBMITTED · DISCORD JOIN PENDING', 'Discord membership was not confirmed', 'pending');
+          sendHtml(res, 503, enrollmentStatusPage('Answers saved. Discord join is pending', 'Return to your form and retry once. Your answers will still be there. If it still doesn’t work, contact your mentor privately.', cohort, session, env, { retry: true }));
+        } else {
+          sendHtml(res, 503, enrollmentStatusPage('Submission could not be confirmed', 'Return to your form and retry once. If it still doesn’t work, contact your mentor privately.', cohort, session, env, { retry: true }));
+        }
+      } finally {
+        session.submitting = false;
       }
       return true;
     }

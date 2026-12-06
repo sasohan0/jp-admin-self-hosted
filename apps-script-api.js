@@ -128,6 +128,7 @@ async function requestJson(cohort, options = {}) {
 
       const error = new Error(safeMessage(label, response, data));
       error.applicationError = data?.error ? String(data.error) : '';
+      error.applicationCode = /^[A-Z][A-Z0-9_]{1,50}$/.test(data?.code || '') ? data.code : '';
       error.transient = (!data && (response.ok || TRANSIENT_STATUS.has(response.status))) ||
         isTransientApplicationError(error.applicationError);
       throw error;
@@ -156,6 +157,7 @@ async function requestJson(cohort, options = {}) {
   finalError.authorizationAfterRecentSuccess = lastError?.authorizationAfterRecentSuccess === true;
   finalError.transient = shouldRetry(lastError) || finalError.authorizationAfterRecentSuccess;
   finalError.attempts = usedAttempts;
+  finalError.applicationCode = lastError?.applicationCode || '';
   throw finalError;
 }
 

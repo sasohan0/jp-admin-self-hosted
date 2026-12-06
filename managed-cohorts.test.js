@@ -118,55 +118,106 @@ test('legacy registries keep their original control while version 2 allows a pro
   assert.throws(() => normalizeRegistryDocument([entry(2)], 'cohort_1'), /protected control/);
 });
 
-test('restart after control transfer/retirement retains the original registry and schedule backend', () => {
+test('control handoff preserves the registry and schedule after the original backend is archived', () => {
   const { spawnSync } = require('node:child_process');
+  const entries = [entry(1), entry(2)];
+  const bootstrap = entries.map(item => ({
+    key: item.registryKey, name: item.name, guildId: item.guildId,
+    supervisorIds: item.supervisorIds, apiUrlEnv: item.registryKey + '_URL',
+    apiKeyEnv: item.registryKey + '_KEY',
+  }));
   const env = { ...process.env, COHORT_CONTROL_KEY: 'cohort_1',
-    COHORT_REGISTRY_JSON: JSON.stringify([entry(1), entry(2)].map(item => ({ key: item.registryKey, name: item.name, guildId: item.guildId, supervisorIds: item.supervisorIds, apiUrlEnv: item.registryKey + '_URL', apiKeyEnv: item.registryKey + '_KEY' }))),
-    cohort_1_URL: entry(1).appsScriptUrl, cohort_1_KEY: entry(1).apiKey,
-    cohort_2_URL: entry(2).appsScriptUrl, cohort_2_KEY: entry(2).apiKey,
+    COHORT_REGISTRY_JSON: JSON.stringify(bootstrap),
+    cohort_1_URL: entries[0].appsScriptUrl, cohort_1_KEY: entries[0].apiKey,
+    cohort_2_URL: entries[1].appsScriptUrl, cohort_2_KEY: entries[1].apiKey,
   };
-  for (const key of ['COHORT_NAME', 'COHORT_GUILD_ID', 'COHORT_API_URL', 'COHORT_API_KEY', 'COHORT_SUPERVISOR_IDS', 'JP_INSTALLER_MODE']) delete env[key];
-  const result = spawnSync(process.execPath, ['-e', `
+  for (const key of ['COHORT_NAME', 'COHORT_GUILD_ID', 'COHORT_API_URL', 'COHORT_API_KEY',
+    'COHORT_SUPERVISOR_IDS', 'JP_INSTALLER_MODE', 'COHORT_REGISTRY_INITIALIZE']) delete env[key];
+
+  async function scenario(entries, bootstrap) {
     const assert = require('node:assert/strict');
-    const entries = ${JSON.stringify([entry(1), entry(2)])};
-    let durable = JSON.stringify(entries);
+    const durable = { 1: '', 2: '' };
+    const schedules = { 1: require('./backend-schedule').normalizeSchedule({ overrides: { '2026-12-05': 'always' } }) };
     const writes = [];
+    let oldArchived = false;
+    let installMonitor = false;
     global.fetch = async (url, init) => {
-      assert.match(String(url), /cohort-1\\/exec/);
-      if (init.method === 'POST') { const body = JSON.parse(init.body); writes.push(body); if (body.action === 'setState') durable = body.v; return new Response(JSON.stringify({ saved: true, schedule: body.schedule })); }
-      const action = new URL(url).searchParams.get('action');
-      return new Response(JSON.stringify(action === 'getstate' ? { value: durable } : { schedule: {} }));
+      const requested = new URL(url);
+      const host = requested.pathname.split('/').at(-2).split('-').at(-1);
+      assert.ok(!oldArchived || host === '2', 'attempted to read archived backend');
+      if (init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        assert.equal(body.key, 'private-' + host);
+        if (body.action === 'setRenderUptimeSchedule' && !installMonitor) return Response.json({ error: 'monitor missing' });
+        writes.push({ host, action: body.action });
+        if (body.action === 'setState') durable[host] = body.v;
+        if (body.action === 'setRenderUptimeSchedule') schedules[host] = body.schedule;
+        return Response.json({ ok: true, schedule: body.schedule, triggerCount: 1 });
+      }
+      assert.equal(requested.searchParams.get('key'), 'private-' + host);
+      const action = requested.searchParams.get('action');
+      if (action === 'getstate') {
+        assert.equal(requested.searchParams.get('k'), 'managed_cohort_registry_v1_' + host.repeat(18));
+        return Response.json(durable[host] === null ? { ok: true } : { value: durable[host] });
+      }
+      return Response.json({ schedule: schedules[host] });
     };
-    (async () => {
-      let managed = require('./managed-cohorts');
-      const config = require('./config');
-      await managed.loadManagedCohorts();
-      assert.equal(managed.controlCohort().registryKey, 'cohort_1');
-      await managed.saveCurrentCohorts(config.cohorts.map(managed.serializeCohort), { controlKey: 'cohort_2' });
-      assert.equal(JSON.parse(durable).controlKey, 'cohort_2');
-      await assert.rejects(managed.saveCurrentCohorts(config.cohorts.map(managed.serializeCohort)), /already saved/);
-      delete require.cache[require.resolve('./managed-cohorts')];
-      managed = require('./managed-cohorts');
-      await managed.loadManagedCohorts();
-      assert.equal(managed.controlCohort().registryKey, 'cohort_2');
-      assert.equal(managed.registryBackend().registryKey, 'cohort_1');
-      const active = config.cohorts.filter(c => c.registryKey === 'cohort_2').map(managed.serializeCohort);
-      await managed.saveCurrentCohorts(active);
-      await assert.rejects(managed.saveCurrentCohorts(active), /already saved/);
-      await managed.loadManagedCohorts();
-      assert.equal(config.cohorts.length, 1);
-      assert.equal(managed.controlCohort().registryKey, 'cohort_2');
-      assert.equal(managed.registryBackend().registryKey, 'cohort_1');
-      const backend = require('./backend-control');
-      await backend.readBackendSchedule();
-      await backend.writeBackendSchedule({});
-      assert.equal(writes.filter(b => b.action === 'setState').length, 2);
-      assert.equal(writes.filter(b => b.action === 'setRenderUptimeSchedule').length, 1);
-      durable = 'corrupt';
-      await assert.rejects(managed.loadManagedCohorts(), /invalid JSON/);
-      assert.equal(config.cohorts.length, 1);
-    })().catch(error => { console.error(error); process.exitCode = 1; });
-  `], { cwd: __dirname, env, encoding: 'utf8', timeout: 10000 });
+    function reload() {
+      for (const file of ['./managed-cohorts', './config', './backend-control']) delete require.cache[require.resolve(file)];
+      return require('./managed-cohorts');
+    }
+    let managed = reload();
+    const config = require('./config');
+    await assert.rejects(managed.loadManagedCohorts(), /state is missing/);
+    assert.equal(writes.length, 0);
+    process.env.COHORT_REGISTRY_INITIALIZE = 'true';
+    assert.equal((await managed.loadManagedCohorts()).source, 'seeded');
+    assert.equal(JSON.parse(durable[1]).cohorts.length, 2);
+    delete process.env.COHORT_REGISTRY_INITIALIZE;
+    durable[1] = JSON.stringify(entries);
+    assert.equal((await managed.loadManagedCohorts()).source, 'stored');
+    const replacementOnly = config.cohorts.filter(c => c.registryKey === 'cohort_2').map(managed.serializeCohort);
+    await assert.rejects(managed.saveCurrentCohorts(replacementOnly), /Move the registry/);
+    await assert.rejects(managed.prepareRegistryHandoff('cohort_2', 'cohort_1'), /monitor missing/);
+    assert.equal(managed.registryHandoffTarget(), '');
+    assert.equal(durable[2], '');
+    durable[2] = JSON.stringify({ version: 2, controlKey: 'cohort_2', cohorts: [entries[1]] });
+    await assert.rejects(managed.prepareRegistryHandoff('cohort_2', 'cohort_1'), /different managed registry/);
+    durable[2] = '';
+    installMonitor = true;
+    await managed.prepareRegistryHandoff('cohort_2', 'cohort_1');
+    assert.equal(JSON.parse(durable[1]).handoff, 'cohort_2');
+    assert.equal(JSON.parse(durable[2]).controlKey, 'cohort_2');
+    assert.deepEqual(schedules[2], schedules[1]);
+    await managed.prepareRegistryHandoff('cohort_2', 'cohort_1');
+    assert.equal(writes.filter(b => b.action === 'setState' && b.host === '2').length, 1);
+    await assert.rejects(managed.saveCurrentCohorts(replacementOnly), /staged/);
+    await assert.rejects(require('./backend-control').writeBackendSchedule({}), /staged/);
+    await assert.rejects(reload().loadManagedCohorts(), /prepared backend/);
+    process.env.COHORT_CONTROL_KEY = 'cohort_2';
+    process.env.COHORT_REGISTRY_JSON = JSON.stringify([bootstrap[1]]);
+    managed = reload();
+    assert.equal((await managed.loadManagedCohorts()).source, 'stored');
+    assert.equal(managed.registryBackend().registryKey, 'cohort_2');
+    await managed.saveCurrentCohorts(replacementOnly);
+    await assert.rejects(managed.saveCurrentCohorts(replacementOnly), /already saved/);
+    oldArchived = true;
+    managed = reload();
+    await managed.loadManagedCohorts();
+    assert.equal(require('./config').cohorts.length, 1);
+    assert.equal(managed.controlCohort().registryKey, 'cohort_2');
+    assert.deepEqual(await require('./backend-control').readBackendSchedule(), schedules[2]);
+    durable[2] = 'corrupt';
+    await assert.rejects(managed.loadManagedCohorts(), /invalid JSON/);
+    durable[2] = '';
+    await assert.rejects(managed.loadManagedCohorts(), /state is missing/);
+    durable[2] = null;
+    await assert.rejects(managed.loadManagedCohorts(), /unexpected response/);
+    assert.equal(writes.filter(b => b.action === 'setState').length, 4);
+  }
+  const code = '(' + scenario.toString() + ')(' + JSON.stringify(entries) + ',' +
+    JSON.stringify(bootstrap) + ').catch(error => {console.error(error); process.exitCode = 1})';
+  const result = spawnSync(process.execPath, ['-e', code], { cwd: __dirname, env, encoding: 'utf8', timeout: 10000 });
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 

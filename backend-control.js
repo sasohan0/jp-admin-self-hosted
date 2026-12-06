@@ -2,7 +2,7 @@
 
 const { cohorts } = require('./config');
 const { appsScriptGet, appsScriptPost } = require('./apps-script-api');
-const { controlCohort, registryBackend } = require('./managed-cohorts');
+const { assertRegistryChangesAllowed, controlCohort, registryBackend, runRegistryMutation } = require('./managed-cohorts');
 const {
   formatSchedule, normalizeSchedule, parseBackendCommand,
 } = require('./backend-schedule');
@@ -38,7 +38,14 @@ async function readBackendSchedule() {
   return normalizeSchedule(data.schedule || {});
 }
 
-async function writeBackendSchedule(scheduleValue) {
+function writeBackendSchedule(scheduleValue) {
+  return runRegistryMutation(() => {
+    assertRegistryChangesAllowed();
+    return saveBackendSchedule(scheduleValue);
+  });
+}
+
+async function saveBackendSchedule(scheduleValue) {
   const control = registryBackend();
   if (!control) throw new Error('COHORT_CONTROL_KEY is required for the global backend schedule');
   const schedule = normalizeSchedule({ ...scheduleValue, timezone: backendControlCohort()?.timezone || control.timezone });

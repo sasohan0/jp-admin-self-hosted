@@ -17,6 +17,7 @@ const { rankWeeklyTopStudents, referralWeek } = require('./weekly-ranking');
 const { getWeeklyTargets } = require('./weekly-targets');
 
 const RTBR_ROLE_NAME = 'Right to Be Referred';
+const rtbrRuns = new Map();
 
 function rankRtbrStudents(students, topCount = 10) {
   return [...(students || [])]
@@ -27,7 +28,7 @@ function rankRtbrStudents(students, topCount = 10) {
 }
 
 function buildRtbrPayload(students, options = {}) {
-  if ((students || []).some(student => Number.isFinite(Number(student.interview)))) {
+  if ((students || []).some(student => student.mockInterviewComplete !== undefined || typeof student.interview === 'number')) {
     return buildWeeklyRtbrPayload(students, options);
   }
   const days = Math.max(1, Number(options.days) || 7);
@@ -65,8 +66,10 @@ function buildWeeklyRtbrPayload(students, options = {}) {
   const lines = students.map((student, index) => {
     const movement = student.movement && student.movement !== 'NEW' ? ` · ${student.movement}` : student.repeated ? ' · repeat' : ' · NEW';
     const penalty = student.penalties?.length ? ` · −${Math.abs(student.penalty)} (${student.penalties.map(item => penalties(item.code)).join(', ')})` : '';
+    const interview = student.mockInterviewComplete === false
+      ? 'Interview pending' : `Interview ${student.interview}/60 (Tech ${student.technical}/10 · People ${student.interpersonal}/10 · English ${student.english}/10)`;
     return `${medals[index] || `**${index + 1}.**`} **${student.name || 'Student'}** — **${student.total}/100**${movement}\n` +
-      `↳ Interview ${student.interview}/60 (Tech ${student.technical}/10 · People ${student.interpersonal}/10 · English ${student.english}/10) · Activity ${student.activity}/40${penalty}`;
+      `↳ ${interview} · Activity ${student.activity}/40${penalty}`;
   });
   return {
     content: '@everyone', allowedMentions: { parse: ['everyone'] },
@@ -76,8 +79,8 @@ function buildWeeklyRtbrPayload(students, options = {}) {
       color: 0xf1c40f,
       fields: [
         { name: 'Scoring', value: 'Interview 60: technical 35, interpersonal 15, English 10. Activity 40: attendance, applications/consistency, interviews, employer tasks, outreach, questions, communication, workshops.' },
-        { name: 'Minimum penalties', value: 'Attendance below 2: −10 · Applications below 25: −10. Missing interview scores are disclosed and excluded; they never stop publication.' },
-        ...(options.unassessed ? [{ name: 'Not assessed by deadline', value: `${options.unassessed} student(s); shown privately to mentors for follow-up.` }] : []),
+        { name: 'Minimum penalties', value: 'Attendance below 2: −10 · Applications below 25: −10. Pending interviews contribute no interview points. Those students are ranked on recorded activity until scores are added.' },
+        ...(options.unassessed ? [{ name: 'Pending interview scores', value: `${options.unassessed} across the cohort. The board can be recalculated after scores are saved.` }] : []),
       ],
       footer: { text: `Week ${options.start || ''} to ${options.end || ''} · Published Wednesday 17:30 by default` },
     }],
@@ -130,25 +133,45 @@ async function upsertRtbrMessage(cohort, channel, payload, weekStart) {
   const stateKey = weeklyMessageStateKey(cohort, weekStart);
   const saved = await appsScriptGet(cohort, { action: 'getstate', k: stateKey }, { label: 'RTBR message checkpoint' });
   let message = null;
-  if (/^\d{15,22}$/.test(String(saved.value || ''))) message = await channel.messages.fetch(String(saved.value)).catch(() => null);
-  if (message) await message.edit(payload);
-  else {
-    message = await channel.send(payload);
+  if (/^\d{15,22}$/.test(String(saved.value || ''))) {
+    message = await channel.messages.fetch(String(saved.value)).catch(error => {
+      if (Number(error.code) === 10008) return null;
+      throw error;
+    });
+  }
+  const marker = `RTBR week ${weekStart}`;
+  payload = { ...payload, embeds: payload.embeds.length ? payload.embeds.map(embed => ({
+    ...embed, footer: { text: `${embed.footer.text} · ${marker}` },
+  })) : [{ title: 'Priority for Referral', footer: { text: marker } }] };
+  if (!message) {
+    const recent = await channel.messages.fetch({ limit: 100 });
+    message = recent.find(item => item.author?.id === channel.client.user.id &&
+      item.embeds.some(embed => embed.footer?.text?.endsWith(marker))) || null;
+  }
+  if (message) await message.edit({ ...payload, allowedMentions: { parse: [] } });
+  else message = await channel.send(payload);
+  if (String(saved.value || '') !== message.id) {
     await appsScriptPost(cohort, { action: 'setState', k: stateKey, v: message.id }, { idempotent: true, label: 'RTBR message checkpoint write' });
   }
   return message;
 }
 
-async function postRtbr(client, cohort) {
+function postRtbr(client, cohort) {
+  if (rtbrRuns.has(cohort.guildId)) return rtbrRuns.get(cohort.guildId);
+  const task = publishRtbr(client, cohort).finally(() => rtbrRuns.delete(cohort.guildId));
+  rtbrRuns.set(cohort.guildId, task);
+  return task;
+}
+
+async function publishRtbr(client, cohort) {
   const topCount = await getNumber(cohort, 'rtbrtop');
   const range = referralWeek(new Date(), cohort.timezone);
   const targets = await getWeeklyTargets(cohort, range);
   const input = await appsScriptGet(cohort, {
     action: 'weeklytopinput', start: range.start, end: range.end, guildId: cohort.guildId,
   }, { label: 'Weekly Top 10 input', timeoutMs: 120000 });
-  const ranked = rankWeeklyTopStudents(input.students || [], targets, topCount);
-  const guild = await client.guilds.fetch(cohort.guildId);
-  const roleResult = await syncRtbrRole(guild, ranked);
+  if (!Array.isArray(input.students)) throw new Error('Weekly ranking input could not be verified');
+  const ranked = rankWeeklyTopStudents(input.students, targets, topCount);
   const channelId = await resolveChannel(cohort, 'channel_rtbr', cohort.channels.rtbr);
   const channel = await client.channels.fetch(channelId);
   const payload = buildWeeklyRtbrPayload(ranked, {
@@ -156,35 +179,49 @@ async function postRtbr(client, cohort) {
   });
   if (!payload) {
     await upsertRtbrMessage(cohort, channel, {
-      content: '📊 No student has a completed mock-interview assessment for this week yet. Missing assessments were skipped; no existing activity data was changed.',
+      content: '📊 There is no verified activity or interview score to rank for this week yet.',
       allowedMentions: { parse: [] }, embeds: [], components: [],
     }, range.start);
+    const roleResult = await reconcilePublishedRoles(client, cohort, []);
     report(cohort.name, 'RTBR checked: no activity in the configured window');
-    return { students: 0, channelId, roleResult, unassessed: (input.unassessed || []).length };
+    return { students: 0, channelId, roleResult, sheetSaved: true, unassessed: (input.unassessed || []).length };
   }
   const saved = await appsScriptPost(cohort, {
     action: 'saveWeeklyTop10', weekStart: range.start, weekEnd: range.end, students: ranked,
-  }, { idempotent: true, label: 'Weekly Top 10 snapshot' });
-  const metadata = new Map((saved.students || []).map(student => [student.email, student]));
+  }, { idempotent: true, label: 'Weekly Top 10 snapshot' }).catch(() => null);
+  if (saved?.ok !== true) reportError(cohort.name, 'RTBR Sheet snapshot could not be confirmed. The Discord ranking can still publish.');
+  const metadata = new Map((saved?.students || []).map(student => [student.email, student]));
   for (const student of ranked) Object.assign(student, metadata.get(student.email) || {});
   await upsertRtbrMessage(cohort, channel, buildWeeklyRtbrPayload(ranked, {
     start: range.start, end: range.end, unassessed: (input.unassessed || []).length,
   }), range.start);
+  const roleResult = await reconcilePublishedRoles(client, cohort, ranked.filter(student => student.total > 0));
   const announced = ranked.length;
   report(cohort.name, `RTBR announced (${announced} ranked students)`);
-  return { students: announced, channelId, roleResult, unassessed: (input.unassessed || []).length };
+  return { students: announced, channelId, roleResult, sheetSaved: saved?.ok === true, unassessed: (input.unassessed || []).length };
+}
+
+async function reconcilePublishedRoles(client, cohort, ranked) {
+  try { return await syncRtbrRole(await client.guilds.fetch(cohort.guildId), ranked); }
+  catch (error) {
+    reportError(cohort.name, `RTBR role reconciliation failed after publication: ${error.message}`);
+    return { skipped: [], failures: ['Role reconciliation needs a retry'] };
+  }
 }
 
 module.exports = function registerRtbr(client) {
   for (const cohort of cohorts) {
     scheduleAtSetting(cohort, 'rtbr', 'rtbrtime', async () => {
-      if (!(await isOn(cohort, 'rtbr')) || !(await isScheduledToday(cohort, 'rtbr'))) return;
       try {
-        await runQuotaTask(`rtbr:${cohort.guildId}`, () => postRtbr(client, cohort));
+        const result = await runQuotaTask(`rtbr:${cohort.guildId}`, () => postRtbr(client, cohort));
+        if (!result.sheetSaved || result.roleResult.failures.length) throw new Error('Board published; Sheet or role reconciliation is pending');
       } catch (error) {
         reportError(cohort.name, `RTBR failed: ${error.message}`);
         throw error;
       }
+    }, {
+      graceMinutes: 120, durable: true, replaySafe: true,
+      eligible: async () => (await isOn(cohort, 'rtbr')) && (await isScheduledToday(cohort, 'rtbr')),
     });
     console.log(`[rtbr] ${cohort.name}: runtime-configurable Wednesday schedule active`);
   }
@@ -222,7 +259,7 @@ module.exports = function registerRtbr(client) {
       const result = await runQuotaTask(`rtbr-manual:${cohort.guildId}`, () => postRtbr(client, cohort));
       return msg.channel.send({
         content: `✅ Priority for Referral posted in <#${result.channelId}> with **${result.students}** ranked student(s). ` +
-          `Pending assessment: **${result.unassessed || 0}**; role identities skipped: **${result.roleResult.skipped.length}**; role API failures: **${result.roleResult.failures.length}**.`,
+          `Pending assessment: **${result.unassessed || 0}**. Role identities skipped: **${result.roleResult.skipped.length}**. Role API failures: **${result.roleResult.failures.length}**.${result.sheetSaved ? '' : ' The Sheet snapshot needs a retry.'}`,
         allowedMentions: { parse: [] },
       });
     } catch (error) {
