@@ -6,7 +6,8 @@
 //  • getStatus() reads Groq's rate-limit headers for !groqstatus
 // ============================================================
 const cfg = require('./config');
-const groq = cfg.groq || { model: 'llama-3.3-70b-versatile' };
+const models = [...new Set([cfg.groq?.model, 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'].filter(Boolean))];
+let modelIndex = 0;
 
 const keys = (process.env.GROQ_API_KEYS || process.env.GROQ_API_KEY || '')
   .split(',').map(k => k.trim()).filter(Boolean);
@@ -24,15 +25,19 @@ function askJson(messages) {
 
 async function callGroq(messages, attempt = 0) {
   if (!keys.length) throw new Error('GROQ_API_KEY(S) not set');
+  const model = models[modelIndex];
+  const gptOss = model.startsWith('openai/gpt-oss-');
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
+    signal: AbortSignal.timeout(15000),
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${keys[keyIndex]}`,
     },
     body: JSON.stringify({
-      model: groq.model, messages,
-      temperature: 0.3, max_tokens: 900,
+      model, messages,
+      temperature: 0.3, max_completion_tokens: 900,
+      ...(gptOss ? { reasoning_effort: 'low', include_reasoning: false } : {}),
       response_format: { type: 'json_object' },
     }),
   });
@@ -43,10 +48,19 @@ async function callGroq(messages, attempt = 0) {
     await sleep(1500);
     return callGroq(messages, attempt + 1);
   }
-  if (!res.ok) throw new Error(`Groq ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const data = await res.json();
-  const text = (data.choices?.[0]?.message?.content || '').replace(/```json|```/g, '').trim();
-  return JSON.parse(text);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const code = String(data?.error?.code || '');
+    if (modelIndex < models.length - 1 && (res.status === 404 || code === 'model_decommissioned')) {
+      modelIndex++;
+      console.warn(`[groq] Model unavailable. Switching to ${models[modelIndex]}`);
+      return callGroq(messages, attempt);
+    }
+    throw new Error(`Groq request failed (HTTP ${res.status})`);
+  }
+  const text = (data?.choices?.[0]?.message?.content || '').replace(/```json|```/g, '').trim();
+  try { return JSON.parse(text); }
+  catch { throw new Error('Groq returned an invalid JSON completion'); }
 }
 
 function captureHeaders(res) {
@@ -64,13 +78,15 @@ function captureHeaders(res) {
 
 // live probe: tiny request just to refresh headers
 async function getStatus() {
+  let available = false;
   try {
-    await callGroq([
+    const response = await askJson([
       { role: 'system', content: 'Respond ONLY with JSON: {"ok":true}' },
       { role: 'user', content: 'ping' },
     ]);
+    available = response?.ok === true;
   } catch (e) { /* headers may still have been captured */ }
-  return { keysConfigured: keys.length, ...lastHeaders };
+  return { keysConfigured: keys.length, model: models[modelIndex], available, ...lastHeaders };
 }
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));

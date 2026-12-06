@@ -18,6 +18,7 @@ module.exports = function registerGroqStatus(client) {
         title: '🧠 Groq API Status',
         color: 0x00b8d4,
         fields: [
+          { name: 'Model', value: `${s.model} · ${s.available ? 'ready' : 'probe failed'}`, inline: true },
           { name: 'Keys configured', value: `${s.keysConfigured} (using #${s.keyNumber || 1})`, inline: true },
           { name: 'Requests remaining', value: `${s.remainingRequests || '?'} / ${s.limitRequests || '?'}${pct(s.remainingRequests, s.limitRequests)}`, inline: true },
           { name: 'Tokens remaining', value: `${s.remainingTokens || '?'} / ${s.limitTokens || '?'}${pct(s.remainingTokens, s.limitTokens)}`, inline: true },

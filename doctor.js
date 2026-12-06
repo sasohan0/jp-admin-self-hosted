@@ -80,8 +80,8 @@ const CHECKS = {
   async groq() {
     const s = await getStatus();
     if (!s.keysConfigured) throw new Error('no GROQ_API_KEY(S) set');
-    if (!s.remainingRequests) throw new Error('no response from Groq — key invalid?');
-    return `${s.keysConfigured} key(s), ${s.remainingRequests}/${s.limitRequests} requests left today`;
+    if (!s.available) throw new Error(`Groq JSON probe failed on ${s.model}. Check model access and API quota.`);
+    return `${s.model} · ${s.keysConfigured} key(s) · ${s.remainingRequests ?? '?'}/${s.limitRequests ?? '?'} requests left`;
   },
   async perms(cohort, client, guild) {
     const me = guild.members.me;

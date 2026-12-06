@@ -33,7 +33,7 @@ available answers when other role answers are missing.
 week first. Reruns replace that week's rows; older weeks and position changes
 remain in the same tab. Existing history and private assessment/task ledgers
 are preserved hidden.
-**Stack:** Node.js (discord.js) on Render Free · Google Sheets + Apps Script (database, API, and scheduled wake-up) · Groq AI (llama-3.3-70b)
+**Stack:** Node.js (discord.js) on Render Free · Google Sheets + Apps Script (database, API, and scheduled wake-up) · Groq AI (GPT-OSS 120B with a 20B fallback)
 
 ---
 

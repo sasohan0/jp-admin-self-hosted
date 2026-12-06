@@ -212,7 +212,7 @@ function findCohort(guildId) {
 }
 
 module.exports = {
-  groq: { model: 'llama-3.3-70b-versatile' },
+  groq: { model: process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b' },
   mode,
   installerMode,
   cohorts,
