@@ -31,7 +31,7 @@ const EXPECTED_ACTIONS = [
   'submitStudentProfile', 'submitIntakeApplication', 'updateIntakeApplicationStatus',
   'getIntakeRoleProfiles',
   'recordProfileSurveyDeliveries', 'repairAttendanceRoster',
-  'repairActivityPipelines', 'repairInterviewDuplicates',
+  'repairActivityPipelines', 'repairInterviewDuplicates', 'repairInterviewSummary',
   'renderUptimeSchedule', 'setRenderUptimeSchedule',
   'leaverequests', 'leavecalendar', 'dawnabsences',
   'submitLeaveRequest', 'decideLeaveRequest',
@@ -41,9 +41,9 @@ const EXPECTED_ACTIONS = [
   'markMockInterviewPublished', 'saveWeeklyTop10', 'saveJobTaskOutcome',
 ];
 
-test('Apps Script v67 source parses and exposes every bot API action', () => {
+test('Apps Script v68 source parses and exposes every bot API action', () => {
   assert.doesNotThrow(() => new Function(source));
-  assert.match(source, /const VERSION = 'v67'/);
+  assert.match(source, /const VERSION = 'v68'/);
   assert.match(source, /body\.action === 'saveDawnAttendance'/);
   assert.match(source, /body\.action === 'saveDawnMembershipEvent'/);
   assert.match(source, /body\.action === 'repairDawnAttendance'/);
@@ -52,6 +52,29 @@ test('Apps Script v67 source parses and exposes every bot API action', () => {
   for (const action of EXPECTED_ACTIONS) {
     assert.match(source, new RegExp(`action === '${action}'`), `missing action ${action}`);
   }
+});
+
+test('tracking matrix recognizes legacy local date labels even if Sheets auto-parsed them', () => {
+  const vm = require('node:vm');
+  const context = vm.createContext({
+    CONFIG: { TZ: 'UTC' },
+    Utilities: { formatDate: date => date.toISOString().slice(0, 10) },
+  });
+  vm.runInContext([
+    extractFunction('normalizeSheetDate'),
+    extractFunction('matrixHeaderDateKey'),
+    extractFunction('trackingHeaderDateKeys'),
+    `function sampleHeaders() {
+      const range = {
+        getValues: () => [['Name', 'Email', 'Phone', new Date('2026-05-12'), '6/12/26']],
+        getDisplayValues: () => [['Name', 'Email', 'Phone', '5/12/26', '6/12/26']],
+      };
+      return trackingHeaderDateKeys({ getRange: () => range, getLastColumn: () => 5 });
+    }`,
+  ].join('\n'), context);
+  assert.deepEqual(Array.from(context.sampleHeaders()), ['', '', '', '2026-12-05', '2026-12-06']);
+  assert.match(extractFunction('trackingDateColumn'), /setNumberFormat\('@'\)/);
+  assert.doesNotMatch(extractFunction('repairInterviewSummary'), /deleteRow|repairInterviewDuplicates/);
 });
 
 test('mock interview and weekly top-10 ledgers are idempotent and preserve history', () => {

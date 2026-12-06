@@ -70,6 +70,15 @@ async function reconcileActivities(client, cohort) {
 }
 
 async function recoverInterviewTemplateUpdates(client, cohort) {
+  const summary = await appsScriptPost(cohort, { action: 'repairInterviewSummary', guildId: cohort.guildId }, {
+    idempotent: true, label: 'Interview summary repair',
+  }).catch(error => {
+    console.warn(`[interview-recovery] ${cohort.name}: summary repair pending: ${error.message}`);
+    return null;
+  });
+  if (summary?.rebuilt) {
+    console.log(`[interview-recovery] ${cohort.name}: summary rebuilt with ${summary.dateColumns} distinct date columns`);
+  }
   const key = `interview_template_recovery_v1_${cohort.guildId}`;
   const receipt = await appsScriptGet(cohort, { action: 'getstate', k: key }, { label: 'Interview recovery checkpoint' });
   if (receipt.value) return;

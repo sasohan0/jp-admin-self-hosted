@@ -1,11 +1,11 @@
 // ============================================================
-//  JP ADMIN SHEET + BOT API (v67 - intake and reporting recovery)
+//  JP ADMIN SHEET + BOT API (v68 - tracking matrix date recovery)
 //  Safe for a copied/bound spreadsheet and multiple newly-created
 //  Forms. Includes persistent response-tab routing, tracker GIDs,
 //  idempotent daily score inputs, and private onboarding state.
 // ============================================================
 
-const VERSION = 'v67';
+const VERSION = 'v68';
 const MAIL_RECIPIENTS_PER_MESSAGE_LIMIT = 50;
 
 const JOB_SNAPSHOT_PREFIX = 'JP_JOBSNAP_';
@@ -1472,10 +1472,10 @@ function trackingAlertShouldFlag(values, minimumTotal, days) {
 
 function trackingAlertDateColumns(sheet) {
   if (!sheet || sheet.getLastColumn() < 4) return [];
-  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  const headers = trackingHeaderDateKeys(sheet);
   const columns = [];
   for (let column = 3; column < headers.length; column++) {
-    const key = matrixHeaderDateKey(headers[column]);
+    const key = headers[column];
     if (key) columns.push({ index: column, key: key });
   }
   columns.sort(function (a, b) { return a.key.localeCompare(b.key); });
@@ -1735,10 +1735,18 @@ function rebuildTrackingMatrix(sheetName, kind, mode, students) {
   });
 
   const sheet = ensureTab(sheetName, ['Name', 'Email', 'Phone']);
+  const oldRows = sheet.getLastRow();
+  const oldColumns = sheet.getLastColumn();
+  const rowCount = rows.length + 1;
   ensureSheetSize(sheet, Math.max(2, rows.length + 1), headers.length);
-  sheet.clearContents();
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-  if (rows.length) sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
+  if (headers.length > 3) sheet.getRange(1, 4, 1, headers.length - 3).setNumberFormat('@');
+  sheet.getRange(1, 1, rowCount, headers.length).setValues([headers].concat(rows));
+  if (oldRows > rowCount) {
+    sheet.getRange(rowCount + 1, 1, oldRows - rowCount, oldColumns).clearContent();
+  }
+  if (oldColumns > headers.length) {
+    sheet.getRange(1, headers.length + 1, rowCount, oldColumns - headers.length).clearContent();
+  }
   formatTrackingMatrix(sheet, headers.length);
 
   let filledCells = 0;
@@ -1762,16 +1770,32 @@ function trackingRowMap(sheet) {
   return out;
 }
 
+function trackingHeaderDateKeys(sheet) {
+  const range = sheet.getRange(1, 1, 1, Math.max(3, sheet.getLastColumn()));
+  const raw = range.getValues()[0];
+  const displayed = range.getDisplayValues()[0];
+  return raw.map(function (value, index) {
+    if (index < 3) return '';
+    // Sheets may have auto-converted a day/month header using month/day
+    // locale rules. Legacy tracking headers were written in the display format.
+    const label = String(displayed[index] || '').trim();
+    if (value instanceof Date && /^\d{1,2}\/\d{1,2}\/\d{2}$/.test(label)) {
+      return matrixHeaderDateKey(label);
+    }
+    return value === '' ? '' : matrixHeaderDateKey(value);
+  });
+}
+
 function trackingDateColumn(sheet, dateStr, zeroFill) {
   const dateKey = normalizeSheetDate(dateStr);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) throw new Error('Invalid tracking date: ' + dateStr);
-  const headers = sheet.getRange(1, 1, 1, Math.max(3, sheet.getLastColumn())).getValues()[0];
+  const headers = trackingHeaderDateKeys(sheet);
   for (let i = 3; i < headers.length; i++) {
-    if (matrixHeaderDateKey(headers[i]) === dateKey) return i + 1;
+    if (headers[i] === dateKey) return i + 1;
   }
   const column = Math.max(4, sheet.getLastColumn() + 1);
   ensureSheetSize(sheet, Math.max(2, sheet.getLastRow()), column);
-  sheet.getRange(1, column).setValue(matrixDateHeader(dateKey))
+  sheet.getRange(1, column).setNumberFormat('@').setValue(matrixDateHeader(dateKey))
     .setFontWeight('bold').setBackground('#d9eaf7').setHorizontalAlignment('center');
   sheet.setColumnWidth(column, 78);
   if (zeroFill && sheet.getLastRow() > 1) {
@@ -3274,6 +3298,20 @@ function repairInterviewDuplicates(guildId) {
       remaining: Math.max(0, remaining.length - 1),
       matrix: matrix,
     };
+  });
+}
+
+function repairInterviewSummary(guildId) {
+  return withScriptLock(function () {
+    const ss = getSpreadsheet();
+    const sheet = ss.getSheetByName(CONFIG.SHEETS.interviewMatrix);
+    const source = ss.getSheetByName(CONFIG.SHEETS.interviewLog);
+    if (!sheet || !source || source.getLastRow() < 2) return { ok: true, rebuilt: false };
+    const dates = trackingHeaderDateKeys(sheet).filter(Boolean);
+    if (dates.length === new Set(dates).size) return { ok: true, rebuilt: false };
+    const matrix = rebuildTrackingMatrix(CONFIG.SHEETS.interviewMatrix, 'interviews', 'existing', trackingStudents());
+    matrix.statusStyles = refreshStatusOnlyMatrixRows(CONFIG.SHEETS.interviewMatrix, guildId);
+    return { ok: true, rebuilt: true, dateColumns: matrix.dateColumns };
   });
 }
 
@@ -7638,6 +7676,9 @@ function doPostInner(e) {
   }
   if (body.action === 'logInterviews') {
     return json(logInterviews(body));
+  }
+  if (body.action === 'repairInterviewSummary') {
+    return json(repairInterviewSummary(body.guildId));
   }
   if (body.action === 'backfillInterviews') {
     return json(backfillInterviews(body.entries || [], body.guildId || ''));

@@ -1,6 +1,6 @@
 # JP ADMIN — EJP Mentorship Bot Documentation
 
-**Version:** v3.39 (bot) / v67 expected by `!doctor` (Apps Script; frozen EJP-13 remains v55)
+**Version:** v3.39 (bot) / v68 expected by `!doctor` (Apps Script; frozen EJP-13 remains v55)
 
 Intake profile and Active/Inactive roles synchronize immediately; a durable
 pending flag retries failures at readiness and every five minutes. New identity

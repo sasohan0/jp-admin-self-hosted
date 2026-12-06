@@ -1,7 +1,7 @@
 # Data, Environment, and State Contracts
 
 The complete Apps Script source is stored in `Code-v19-FINAL.gs`; its internal
-backend version is now `v67`. This document records the contract shared by that
+backend version is now `v68`. This document records the contract shared by that
 backend and all bot callers. If an action or response changes, update both sides,
 the contract tests, and the deployed Apps Script Web App version.
 
@@ -190,7 +190,7 @@ base channel map.
 - Callers expect JSON. A persistent HTML/DOCTYPE or `Unexpected token '<'`
   usually means a stale deployment, incorrect Web App access setting, or an
   archived/wrong `/exec` URL; a one-off occurrence can be a Google edge error.
-- `doctor.js` expects backend health version `v67` (the intentionally frozen EJP-13 exception remains v55).
+- `doctor.js` expects backend health version `v68` (the intentionally frozen EJP-13 exception remains v55).
 - API executions open the explicitly stored `JP_SPREADSHEET_ID`; they do not
   depend on an active editor spreadsheet in Web App requests.
 - Enrollment and attendance response-tab names are stored separately so copied
@@ -427,7 +427,7 @@ requirements are defined by Apps Script, not this repository.
 | `Dawn_Attendance` | Single horizontal Dawn matrix: Name, Email, Phone, then one column per scheduled Sunday–Thursday date. `P · HH:MM` records the first qualifying message inside the configured window (default 05:00–07:00); `A` means none. The same date cell preserves `Joined`, `Removed`, or `Rejoined`. Raw message content and Discord identifiers are not stored. |
 | `Jobs Applied` | Rebuildable horizontal application-count view sourced from `Jobs_Daily`. Blank means no authoritative tracker count; zero is authoritative. Active rows below the latest-three-date threshold are light red; inactive rows override that with dark red. |
 | `Outreach Update` | Rebuildable horizontal outreach-count view sourced from immutable `Outreach_Daily` messages. Missing student/date combinations display zero. Active rows below the latest-three-date threshold are light red; inactive rows are dark red. Duplicate/retried writes reconcile this view. |
-| `Interview Updates` | Rebuildable horizontal interview-count view sourced from `Interview_Log`: frozen Name/Email/Phone followed by one count column per logged date. Missing combinations display zero. Inactive students are dark red; active students are white. |
+| `Interview Updates` | Rebuildable horizontal interview-count view sourced from `Interview_Log`: frozen Name/Email/Phone followed by one count column per logged date. Date headers use plain text to preserve day/month order across Sheet locales. The bot repairs duplicate generated date columns from the log on startup. |
 | `All Data` | Preferred master identity/contact/location source. The private data survey fills missing full name, email, phone, current Discord username/ID, Region/Division, and Subregion/Area. Existing non-empty master values require supervisor review to change and are never silently replaced by a student submission. |
 | `Bot_Map` | Current Discord-student identity book: email/name/username/Discord ID/status/region/subregion/phone/match source/review note. Discord membership controls inclusion; a Form or `All Data` row alone is never active. An intentionally colored Email cell here or in `Attendance` excludes the linked member. Visually white, very bright neutral theme fills remain active, and private audits expose exact exclusion colors. Verified `!studentstatus ... active` clears both identity-cell color markers plus the durable manual exclusion only after a fresh Discord sync; hired/left remains protected. |
 | `Bot_Map Archive` | Stale and duplicate mappings preserved by `!syncmembers`; never used as the active roster. |
